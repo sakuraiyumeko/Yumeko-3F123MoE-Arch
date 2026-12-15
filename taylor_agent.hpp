@@ -27,8 +27,8 @@ public:
     int f2_hidden = 12, f3_hidden = 24, gate_hidden = 16;
     int latent_dim = 16, enc_hidden = 32;
     float vic_gamma = 1.0f, vic_var_w = 1.0f, vic_cov_w = 0.04f, ema_tau = 0.95f;
-    float f2_out_scale = 1.0f;   // f2 外层 tanh 之后再乘的力幅系数（1.0 = 原行为）
-    bool gate_lora = false;      // 是否给 gate 也挂 LoRA（默认钩死：当初的设计选择）
+    float f2_out_scale = 2.5f;   // 解除 [-1, 1] 锁死
+    bool  gate_lora    = true;   // 允许门控在分布外奇点自适应打开
 
     float input_scale = 0.15f, pretrain_lr = 0.02f, tax2 = 0.002f, tax3 = 0.015f;
     int pretrain_epochs = 6000;
@@ -65,6 +65,10 @@ private:
 
     // EMA target encoder 的影子权重（普通 float，不进计算图）
     std::vector<float> ema_w1, ema_b1, ema_w2, ema_b2;
+    // 纯推理零堆分配工作缓冲（init 时一次性分配）
+    mutable std::vector<float> buf_eh, buf_zin, buf_znorm;
+    mutable std::vector<float> buf_f1, buf_f2h, buf_f2, buf_f3h, buf_f3, buf_gh, buf_lora;
+
 
     struct transition { float_vec sa; float_vec next_s; };
     std::deque<transition> replay_buf;
@@ -153,19 +157,22 @@ public:
 
         init_ema_from_enc();
         tensor::grad_enabled = true;
+        auto s_init = slice_cols(X_sa, 0, s_dim);
         for (int ep = 0; ep < pretrain_epochs; ++ep) {
             auto o = forward_jepa(X_sa, false);
             auto z_tgt = ema_encode(Y_next);            // target encoder，无梯度
             auto l_lat  = mse_plain(o.z_pred, z_tgt);   // 在 latent 里预测
             auto l_read = mse_plain(o.s_hat, Y_next);   // readout 保住跟环境的接口
+            auto l_id   = mse_plain(readout->forward(o.z_enc, false), s_init); // 编解码恒等约束
             auto l_gate = gate_tax_loss(o.gates, tax2, tax3);
             auto l_vic  = vicreg_loss(o.z_enc, vic_gamma, vic_var_w, vic_cov_w);
-            auto loss = add(add(l_lat, l_read), add(l_gate, l_vic));
+            auto loss = add(add(l_lat, add(l_read, l_id)), add(l_gate, l_vic));
             base_opt->zero_grad();
             loss->backward();
             base_opt->step();
             ema_step(ema_tau);
         }
+
 
         // 2. 初始化策略基因种群
         population.resize(pop_size);
@@ -174,6 +181,20 @@ public:
             env.clamp_genome(population.at(i).genes);
         }
         gene_dim = static_cast<int>(population.at(0).genes.size());
+
+        // 3. 一次性预分配零开销推理缓冲
+        buf_eh.resize(enc_hidden);
+        buf_zin.resize(latent_dim + a_dim);
+        buf_znorm.resize(latent_dim + a_dim);
+        buf_f1.resize(latent_dim);
+        buf_f2h.resize(f2_hidden);
+        buf_f2.resize(latent_dim);
+        buf_f3h.resize(f3_hidden);
+        buf_f3.resize(latent_dim);
+        buf_gh.resize(gate_hidden);
+        int max_rank = std::max(lora_rank + 1, 2);
+        buf_lora.resize(max_rank);
+
     }
 
     // ---- encoder ----
@@ -210,6 +231,65 @@ public:
         }
         return out;
     }
+    static void linear_fast(const lora_linear& L, const float* x, float* out,
+                        bool use_lora, float* tmp) {
+    int in_d = L.W->rows, out_d = L.W->cols, rk = L.A->cols;
+    for (int j = 0; j < out_d; ++j) {
+        float acc = L.b->data[j];
+        for (int i = 0; i < in_d; ++i) acc += x[i] * L.W->data[i * out_d + j];
+        out[j] = acc;
+    }
+    if (!use_lora) return;
+    for (int r = 0; r < rk; ++r) {
+        float acc = 0.0f;
+        for (int i = 0; i < in_d; ++i) acc += x[i] * L.A->data[i * rk + r];
+        tmp[r] = acc;
+    }
+    for (int j = 0; j < out_d; ++j)
+        for (int r = 0; r < rk; ++r) out[j] += tmp[r] * L.B->data[r * out_d + j];
+    }
+
+    void predict_world_fast(const float* s, const float* a,
+                            float* out_s, float* out_gates, bool use_lora) const {
+        int in_pred = latent_dim + a_dim;
+        float* tmp = buf_lora.data();
+
+        // 1. encode + concat
+        linear_fast(*enc1, s, buf_eh.data(), false, tmp);
+        for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+        linear_fast(*enc2, buf_eh.data(), buf_zin.data(), false, tmp);
+        for (int i = 0; i < a_dim; ++i) buf_zin[latent_dim + i] = a[i];
+        for (int i = 0; i < in_pred; ++i) buf_znorm[i] = buf_zin[i] * input_scale;
+
+        // 2. f1 / f2 / f3 / gate
+        linear_fast(*f1, buf_zin.data(), buf_f1.data(), use_lora, tmp);
+
+        linear_fast(*f2_1, buf_znorm.data(), buf_f2h.data(), use_lora, tmp);
+        for (int i = 0; i < f2_hidden; ++i) buf_f2h[i] = std::tanh(buf_f2h[i]);
+        linear_fast(*f2_2, buf_f2h.data(), buf_f2.data(), use_lora, tmp);
+        for (int i = 0; i < latent_dim; ++i) buf_f2[i] = std::tanh(buf_f2[i]) * f2_out_scale;
+
+        linear_fast(*f3_1, buf_znorm.data(), buf_f3h.data(), use_lora, tmp);
+        for (int i = 0; i < f3_hidden; ++i) buf_f3h[i] = std::max(0.0f, buf_f3h[i]);
+        linear_fast(*f3_2, buf_f3h.data(), buf_f3.data(), use_lora, tmp);
+
+        bool gl = gate_lora && use_lora;
+        linear_fast(*g_1, buf_znorm.data(), buf_gh.data(), gl, tmp);
+        for (int i = 0; i < gate_hidden; ++i) buf_gh[i] = std::max(0.0f, buf_gh[i]);
+        linear_fast(*g_2, buf_gh.data(), out_gates, gl, tmp);
+        float g0 = 1.0f / (1.0f + std::exp(-std::clamp(out_gates[0], -60.0f, 60.0f)));
+        float g1 = 1.0f / (1.0f + std::exp(-std::clamp(out_gates[1], -60.0f, 60.0f)));
+        out_gates[0] = g0;
+        out_gates[1] = g1;
+
+        // 3. 残差合成 + readout（支持 out_s == s 原地覆盖）
+        for (int i = 0; i < latent_dim; ++i)
+            buf_zin[i] += buf_f1[i] + g0 * buf_f2[i] + g1 * buf_f3[i];
+        linear_fast(*readout, buf_zin.data(), out_s, false, tmp);
+    }
+
+
+
 
     // ---- 世界模型前向 ----
     jepa_out forward_jepa(const tensor_ptr& x_sa, bool use_lora) {
@@ -258,14 +338,11 @@ public:
                 }
                 float_vec act = env.decode_action(logits);
 
-                auto in_t = make_tensor(1, s_dim + a_dim);
-                for (int i = 0; i < s_dim; ++i) in_t->data.at(i) = st.at(i);
-                for (int i = 0; i < a_dim; ++i) in_t->data.at(s_dim + i) = act.at(i);
+                float gt[2];
+                predict_world_fast(st.data(), act.data(), st.data(), gt, lora_enabled);
 
-                auto [nxt_t, gt_t] = predict_world(in_t, lora_enabled);
-                for (int i = 0; i < s_dim; ++i) st.at(i) = nxt_t->data.at(i);
                 env.refresh_static(st);   // 静态事实（f0 切片）当场重查
-                float f3_wake = gt_t->data.at(1);
+                float f3_wake = gt[1];
 
                 ind.dream_states.push_back(st);
                 ind.dream_f3_wakes.push_back(f3_wake);
@@ -328,14 +405,13 @@ public:
         if (static_cast<int>(replay_buf.size()) > replay_cap) replay_buf.pop_front();
 
         tensor::grad_enabled = false;
-        auto chk_in = make_tensor(1, s_dim + a_dim);
-        chk_in->data = sa;
-        auto [chk_out, gt_out] = predict_world(chk_in, lora_enabled);
-        last_f2_wake = gt_out->data.at(0);
-        last_f3_wake = gt_out->data.at(1);
-
-        float_vec pred_next = chk_out->data;
+        float_vec pred_next(s_dim);
+        float gt[2];
+        predict_world_fast(prev_s.data(), act.data(), pred_next.data(), gt, lora_enabled);
+        last_f2_wake = gt[0];
+        last_f3_wake = gt[1];
         if (env) env->refresh_static(pred_next);
+
         float err = 0.0f;
         for (int i = 0; i < s_dim; ++i) err += std::abs(pred_next.at(i) - real_next_s.at(i));
         last_pred_err = err / static_cast<float>(s_dim);
@@ -375,6 +451,7 @@ public:
     void reset_adaptation() {
         f1->reset_lora(); f2_1->reset_lora(); f2_2->reset_lora();
         f3_1->reset_lora(); f3_2->reset_lora();
+        g_1->reset_lora();g_2->reset_lora();
         lora_opt->reset_state();
         replay_buf.clear();
         lora_updates = 0;
