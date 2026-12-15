@@ -103,7 +103,7 @@ inline std::string flappy_hud_line(int cy, const flappy_sandbox& env, const tayl
     }
     if (cy == 17) return T("\033[1;37m=== 交互按键 ===\033[0m", "\033[1;37m=== keys ===\033[0m");
     if (cy == 18) return T(" [M] 切换 AI / 手动 | [SPACE] 振翅", " [M] AI / manual | [SPACE] flap");
-    if (cy == 19) return T(" [G] 篡改重力 | [L] 开关LoRA | [R] 重置", " [G] gravity | [L] LoRA | [R] reset");
+    if (cy == 19) return T(" [G] 重力 | [L] LoRA | [E] GA/RL | [R] 重置", " [G] gravity | [L] LoRA | [E] GA/RL | [R] reset");
     if (cy == 20) return T(" [Q] 退出", " [Q] quit");
     return "";
 }

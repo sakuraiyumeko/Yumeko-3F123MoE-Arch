@@ -1,6 +1,7 @@
 #include "taylor_agent.hpp"
 #include "run_flappy.hpp"
 #include "run_maze.hpp"
+#include "run_plane.hpp"
 #include "braille_canvas.hpp"
 #include "i18n.hpp"
 
@@ -17,6 +18,7 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <imm.h>
 #include <conio.h>
 #endif
 
@@ -93,10 +95,12 @@ static void print_menu() {
                    "   [1]  Flappy Bird    f1~f3 world model + online LoRA + dream GA/RL\n");
     std::cout << T("   [2]  Grid Maze      f0 外部数据库 + 上下文切片 + 写回\n",
                    "   [2]  Grid Maze      f0 external database + context slicing + write-back\n");
+    std::cout << T("   [3]  Plane          连续 2D 平面 · 走到目标点 (Braille)\n",
+                   "   [3]  Plane          continuous 2D plane → goal (Braille)\n");
     std::cout << T("   [Q]  退出\n\n",
                    "   [Q]  Quit\n\n");
-    std::cout << T("   按数字选择   (命令行也可: main.exe flappy | main.exe maze)\n",
-                   "   press a number   (CLI: main.exe flappy | main.exe maze)\n");
+    std::cout << T("   按数字选择   (命令行也可: main.exe flappy | main.exe maze | main.exe plane)\n",
+                   "   press a number   (CLI: main.exe flappy | main.exe maze | main.exe plane)\n");
     std::cout.flush();
 }
 
@@ -112,6 +116,12 @@ int main(int argc, char** argv) {
     DWORD dwMode = 0;
     GetConsoleMode(hOut, &dwMode);
     SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+
+    // 禁用输入法（IME）：中文输入法会让 _kbhit() 持续返回 true → 按键循环空转卡死
+    //   conhost： GetConsoleWindow() 就是真窗口
+    //   Windows Terminal（ConPTY）：GetConsoleWindow() 只是隐藏伪窗口，要找真正的 WT 窗口
+    if (HWND cons = GetConsoleWindow()) ImmAssociateContext(cons, nullptr);
+    if (HWND wt = FindWindowW(L"CASCADIA_HOSTING_WINDOW_CLASS", nullptr)) ImmAssociateContext(wt, nullptr);
 
     // conhost 默认字体（新宋体 / Consolas）没有盲文点阵 U+2800..28FF，会显示成小方块。
     // 程序自己换成带点阵的字体（Cascadia Mono 随 VS 安装）；都失败就保持原样。
@@ -140,6 +150,7 @@ int main(int argc, char** argv) {
         std::string name = argv[1];
         if (name == "flappy") run_flappy(cfg);
         else if (name == "maze") run_maze(cfg);
+        else if (name == "plane") run_plane(cfg);
         return 0;
     }
 
@@ -148,6 +159,7 @@ int main(int argc, char** argv) {
         int ch = read_key();
         if (ch == '1') run_flappy(cfg);
         else if (ch == '2') run_maze(cfg);
+        else if (ch == '3') run_plane(cfg);
         else if (ch == 'q' || ch == 'Q' || ch == 27) return 0;
     }
 }

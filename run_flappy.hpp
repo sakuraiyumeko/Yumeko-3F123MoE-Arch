@@ -47,6 +47,7 @@ inline void run_flappy(const toml_config& cfg) {
                 hud.grav_mode = (hud.grav_mode + 1) % 3;
                 env.gravity = (hud.grav_mode == 0) ? 9.8f : (hud.grav_mode == 1 ? 3.2f : 18.5f);
             } else if (ch == 'L') agent.lora_enabled = !agent.lora_enabled;
+            else if (ch == 'E') agent.ga_rl_enabled = !agent.ga_rl_enabled;
             else if (ch == 'R') {
                 hud.grav_mode = 0; env.gravity = 9.8f;
                 agent.reset_adaptation();

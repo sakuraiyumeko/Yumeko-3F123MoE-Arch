@@ -86,7 +86,7 @@ inline std::string maze_hud_line(int cy, const grid_sandbox& env, const taylor_a
                              agent.lora_enabled ? T("\033[1;32m开启\033[0m", "\033[1;32mon\033[0m")
                                                 : T("\033[1;31m关闭\033[0m", "\033[1;31moff\033[0m"), agent.lora_updates); return info; }
     if (cy == 18) return T("\033[1;37m=== 交互按键 ===\033[0m", "\033[1;37m=== keys ===\033[0m");
-    if (cy == 19) return T(" [V] 开关射线视觉    [L] 开关在线 LoRA", " [V] ray vision    [L] online LoRA");
+    if (cy == 19) return T(" [V] 射线    [L] LoRA    [E] GA/RL", " [V] ray    [L] LoRA    [E] GA/RL");
     if (cy == 20) return T(" [R] 重置 (清空 f0 重新探索)", " [R] reset (clear f0, re-explore)");
     if (cy == 21) return T(" [Q] 返回菜单", " [Q] back to menu");
     return "";
@@ -112,6 +112,7 @@ inline void run_maze(const toml_config& cfg) {
             char ch = static_cast<char>(std::toupper(_getch()));
             if (ch == 'Q') return;
             else if (ch == 'L') agent.lora_enabled = !agent.lora_enabled;
+            else if (ch == 'E') agent.ga_rl_enabled = !agent.ga_rl_enabled;
             else if (ch == 'V') env.ray_vision = !env.ray_vision;
             else if (ch == 'R') { agent.reset_adaptation(); env.reset(); }
         }

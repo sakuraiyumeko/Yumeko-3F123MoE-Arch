@@ -26,14 +26,15 @@ public:
     // ---- 世界模型 ----
     int f2_hidden = 12, f3_hidden = 24, gate_hidden = 16;
     int latent_dim = 16, enc_hidden = 32;
-    float vic_gamma = 1.0f, vic_var_w = 1.0f, vic_cov_w = 0.04f, ema_tau = 0.95f;
+    float vic_gamma = 1.0f, vic_var_w = 1.0f, vic_cov_w = 0.04f, ema_tau = 0.99f;
     float f2_out_scale = 2.5f;   // 解除 [-1, 1] 锁死
     bool  gate_lora    = true;   // 允许门控在分布外奇点自适应打开
 
     float input_scale = 0.15f, pretrain_lr = 0.02f, tax2 = 0.002f, tax3 = 0.015f;
-    int pretrain_epochs = 6000;
+    int pretrain_epochs = 12000;
 
     bool lora_enabled = true;
+    bool ga_rl_enabled = true;   // E 键开关：关掉就只用当前冠军基因，不跑梦境评估/繁衍
     int lora_rank = 2, replay_cap = 64, lora_iters = 2;
     float lora_lr = 0.01f, lora_wd = 0.01f, lora_thresh = 0.12f;
 
@@ -55,6 +56,9 @@ private:
     int s_dim = 0, a_dim = 0, gene_dim = 0;
     std::unique_ptr<lora_linear> enc1, enc2;   // encoder（只用 base）
     std::unique_ptr<lora_linear> readout;      // z → s
+    // ── 分块 encoder（jepa.split_dim > 0 时启用）：前 split_dim 维 与 剩余维 各走各的 ──
+    std::unique_ptr<lora_linear> enc1b, enc2b, readout_b;
+    int split_dim = 0, latent_a = 0;
     std::unique_ptr<lora_linear> f1;
     std::unique_ptr<lora_linear> f2_1, f2_2;
     std::unique_ptr<lora_linear> f3_1, f3_2;
@@ -65,6 +69,7 @@ private:
 
     // EMA target encoder 的影子权重（普通 float，不进计算图）
     std::vector<float> ema_w1, ema_b1, ema_w2, ema_b2;
+    std::vector<float> ema_w1b, ema_b1b, ema_w2b, ema_b2b;   // block B (factorized)
     // 纯推理零堆分配工作缓冲（init 时一次性分配）
     mutable std::vector<float> buf_eh, buf_zin, buf_znorm;
     mutable std::vector<float> buf_f1, buf_f2h, buf_f2, buf_f3h, buf_f3, buf_gh, buf_lora;
@@ -73,6 +78,7 @@ private:
     struct transition { float_vec sa; float_vec next_s; };
     std::deque<transition> replay_buf;
     std::vector<float_vec> anchor_sa, anchor_next;   // 出厂预训练锚点（只读）
+    std::vector<float> read_w;                       // readout 逐维权重 1/var（均衡量纲）
     std::mt19937 rng{42};
 
 public:
@@ -85,10 +91,12 @@ public:
         vic_gamma       = cfg.get_f("jepa.vic_gamma", 1.0f);
         vic_var_w       = cfg.get_f("jepa.vic_var_w", 1.0f);
         vic_cov_w       = cfg.get_f("jepa.vic_cov_w", 0.04f);
-        ema_tau         = cfg.get_f("jepa.ema_tau", 0.95f);
+        ema_tau         = cfg.get_f("jepa.ema_tau", 0.99f);
         f2_out_scale    = cfg.get_f("jepa.f2_out_scale", 1.0f);
+        const bool lr_anneal_cfg = cfg.get_b("jepa.lr_anneal", true);
+        const bool read_w_cfg    = cfg.get_b("jepa.read_weighted", false);
         input_scale     = cfg.get_f("jepa.input_scale", 0.15f);
-        pretrain_epochs = cfg.get_i("jepa.pretrain_epochs", 6000);
+        pretrain_epochs = cfg.get_i("jepa.pretrain_epochs", 12000);
         pretrain_lr     = cfg.get_f("jepa.pretrain_lr", 0.02f);
         tax2            = cfg.get_f("jepa.tax2", 0.002f);
         tax3            = cfg.get_f("jepa.tax3", 0.015f);
@@ -112,10 +120,25 @@ public:
         s_dim = env.state_dim();
         a_dim = env.action_dim();
 
+        // 分块 encoder 开关：split_dim>0 时，前 split_dim 维与剩余维各用一个 encoder
+        split_dim = cfg.get_i("jepa.split_dim", 0);
+        if (split_dim <= 0 || split_dim >= s_dim) split_dim = 0;   // 维数不够就自动关
+        latent_a = (split_dim > 0) ? (latent_dim / 2) : latent_dim;
+
         // ---- encoder / readout ----
-        enc1 = std::make_unique<lora_linear>(s_dim, enc_hidden, 1);
-        enc2 = std::make_unique<lora_linear>(enc_hidden, latent_dim, 1);
-        readout = std::make_unique<lora_linear>(latent_dim, s_dim, 1);
+        if (split_dim > 0) {
+            int da = split_dim, db = s_dim - split_dim, lb = latent_dim - latent_a;
+            enc1 = std::make_unique<lora_linear>(da, enc_hidden, 1);
+            enc2 = std::make_unique<lora_linear>(enc_hidden, latent_a, 1);
+            enc1b = std::make_unique<lora_linear>(db, enc_hidden, 1);
+            enc2b = std::make_unique<lora_linear>(enc_hidden, lb, 1);
+            readout = std::make_unique<lora_linear>(latent_a, da, 1);
+            readout_b = std::make_unique<lora_linear>(lb, db, 1);
+        } else {
+            enc1 = std::make_unique<lora_linear>(s_dim, enc_hidden, 1);
+            enc2 = std::make_unique<lora_linear>(enc_hidden, latent_dim, 1);
+            readout = std::make_unique<lora_linear>(latent_dim, s_dim, 1);
+        }
 
         // ---- predictor: [z | a] → latent ----
         int in_pred = latent_dim + a_dim;
@@ -129,6 +152,7 @@ public:
 
         tensor_list base_p, lora_p;
         enc1->collect_base(base_p); enc2->collect_base(base_p); readout->collect_base(base_p);
+        if (split_dim > 0) { enc1b->collect_base(base_p); enc2b->collect_base(base_p); readout_b->collect_base(base_p); }
         f1->collect_base(base_p); f2_1->collect_base(base_p); f2_2->collect_base(base_p);
         f3_1->collect_base(base_p); f3_2->collect_base(base_p); g_1->collect_base(base_p); g_2->collect_base(base_p);
 
@@ -158,12 +182,36 @@ public:
         init_ema_from_enc();
         tensor::grad_enabled = true;
         auto s_init = slice_cols(X_sa, 0, s_dim);
+
+        // 逐维标准化权重 1/var（从 target 统计）：x,y(0..20) 与 ray(0..1) 量纲差 20 倍，
+        // 不加权的话 readout 的 MSE 会把 VICReg / latent 预测的梯度完全盖住。
+        read_w.assign(s_dim, 1.0f);
+        {
+            const int n = Y_next->rows;
+            std::vector<double> v(s_dim, 0.0);
+            for (int d = 0; d < s_dim; ++d) {
+                double m = 0.0;
+                for (int i = 0; i < n; ++i) m += Y_next->data.at(i * s_dim + d);
+                m /= n;
+                for (int i = 0; i < n; ++i) { double c = Y_next->data.at(i * s_dim + d) - m; v[d] += c * c; }
+                v[d] /= n;
+                read_w[d] = (float)(1.0 / (v[d] + 1e-3));
+            }
+            float mw = 0.0f;
+            for (float x : read_w) mw += x;
+            mw /= s_dim;
+            for (float& x : read_w) x /= mw;
+        }
+
         for (int ep = 0; ep < pretrain_epochs; ++ep) {
+            // 学习率线性退火 0.02 → 0.002（可用 jepa.lr_anneal 关）
+            if (lr_anneal_cfg) base_opt->lr = pretrain_lr * (1.0f - 0.9f * (float)ep / (float)pretrain_epochs);
             auto o = forward_jepa(X_sa, false);
-            auto z_tgt = ema_encode(Y_next);            // target encoder，无梯度
-            auto l_lat  = mse_plain(o.z_pred, z_tgt);   // 在 latent 里预测
-            auto l_read = mse_plain(o.s_hat, Y_next);   // readout 保住跟环境的接口
-            auto l_id   = mse_plain(readout->forward(o.z_enc, false), s_init); // 编解码恒等约束
+            auto z_tgt = ema_encode(Y_next);                                       // target encoder，无梯度
+            auto l_lat  = mse_plain(o.z_pred, z_tgt);                              // 在 latent 里预测
+            auto s_id   = decode(o.z_enc);
+            auto l_read = read_w_cfg ? mse_weighted(o.s_hat, Y_next, read_w) : mse_plain(o.s_hat, Y_next);
+            auto l_id   = read_w_cfg ? mse_weighted(s_id, s_init, read_w) : mse_plain(s_id, s_init);
             auto l_gate = gate_tax_loss(o.gates, tax2, tax3);
             auto l_vic  = vicreg_loss(o.z_enc, vic_gamma, vic_var_w, vic_cov_w);
             auto loss = add(add(l_lat, add(l_read, l_id)), add(l_gate, l_vic));
@@ -199,13 +247,30 @@ public:
 
     // ---- encoder ----
     tensor_ptr encode(const tensor_ptr& s) {
-        return enc2->forward(act_relu(enc1->forward(s, false)), false);
+        if (split_dim <= 0) return enc2->forward(act_relu(enc1->forward(s, false)), false);
+        auto sA = slice_cols(s, 0, split_dim);
+        auto sB = slice_cols(s, split_dim, s_dim - split_dim);
+        auto zA = enc2->forward(act_relu(enc1->forward(sA, false)), false);
+        auto zB = enc2b->forward(act_relu(enc1b->forward(sB, false)), false);
+        return concat_cols(zA, zB);
+    }
+
+    // ---- decoder/readout ----
+    tensor_ptr decode(const tensor_ptr& z) {
+        if (split_dim <= 0) return readout->forward(z, false);
+        auto zA = slice_cols(z, 0, latent_a);
+        auto zB = slice_cols(z, latent_a, latent_dim - latent_a);
+        return concat_cols(readout->forward(zA, false), readout_b->forward(zB, false));
     }
 
     // ---- EMA target encoder ----
     void init_ema_from_enc() {
         ema_w1 = enc1->W->data; ema_b1 = enc1->b->data;
         ema_w2 = enc2->W->data; ema_b2 = enc2->b->data;
+        if (split_dim > 0) {
+            ema_w1b = enc1b->W->data; ema_b1b = enc1b->b->data;
+            ema_w2b = enc2b->W->data; ema_b2b = enc2b->b->data;
+        }
     }
     void ema_step(float tau) {
         auto bl = [&](std::vector<float>& dst, const std::vector<float>& src) {
@@ -213,21 +278,37 @@ public:
         };
         bl(ema_w1, enc1->W->data); bl(ema_b1, enc1->b->data);
         bl(ema_w2, enc2->W->data); bl(ema_b2, enc2->b->data);
+        if (split_dim > 0) {
+            bl(ema_w1b, enc1b->W->data); bl(ema_b1b, enc1b->b->data);
+            bl(ema_w2b, enc2b->W->data); bl(ema_b2b, enc2b->b->data);
+        }
     }
     tensor_ptr ema_encode(const tensor_ptr& s) const {
         auto out = make_tensor(s->rows, latent_dim);
-        std::vector<float> h(enc_hidden);
-        for (int i = 0; i < s->rows; ++i) {
-            for (int k = 0; k < enc_hidden; ++k) {
-                float v = ema_b1.at(k);
-                for (int j = 0; j < s_dim; ++j) v += s->data.at(i * s_dim + j) * ema_w1.at(j * enc_hidden + k);
-                h[k] = (v > 0.0f) ? v : 0.0f;
+        auto run_block = [&](int in_off, int in_n,
+                             const std::vector<float>& W1, const std::vector<float>& b1,
+                             const std::vector<float>& W2, const std::vector<float>& b2,
+                             int out_off, int out_n) {
+            std::vector<float> h(enc_hidden);
+            for (int i = 0; i < s->rows; ++i) {
+                for (int k = 0; k < enc_hidden; ++k) {
+                    float v = b1.at(k);
+                    for (int j = 0; j < in_n; ++j) v += s->data.at(i * s_dim + in_off + j) * W1.at(j * enc_hidden + k);
+                    h[k] = (v > 0.0f) ? v : 0.0f;
+                }
+                for (int l = 0; l < out_n; ++l) {
+                    float v = b2.at(l);
+                    for (int k = 0; k < enc_hidden; ++k) v += h[k] * W2.at(k * out_n + l);
+                    out->data.at(i * latent_dim + out_off + l) = v;
+                }
             }
-            for (int l = 0; l < latent_dim; ++l) {
-                float v = ema_b2.at(l);
-                for (int k = 0; k < enc_hidden; ++k) v += h[k] * ema_w2.at(k * latent_dim + l);
-                out->data.at(i * latent_dim + l) = v;
-            }
+        };
+        if (split_dim <= 0) {
+            run_block(0, s_dim, ema_w1, ema_b1, ema_w2, ema_b2, 0, latent_dim);
+        } else {
+            run_block(0, split_dim, ema_w1, ema_b1, ema_w2, ema_b2, 0, latent_a);
+            run_block(split_dim, s_dim - split_dim, ema_w1b, ema_b1b, ema_w2b, ema_b2b,
+                      latent_a, latent_dim - latent_a);
         }
         return out;
     }
@@ -255,9 +336,18 @@ public:
         float* tmp = buf_lora.data();
 
         // 1. encode + concat
-        linear_fast(*enc1, s, buf_eh.data(), false, tmp);
-        for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
-        linear_fast(*enc2, buf_eh.data(), buf_zin.data(), false, tmp);
+        if (split_dim <= 0) {
+            linear_fast(*enc1, s, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2, buf_eh.data(), buf_zin.data(), false, tmp);
+        } else {
+            linear_fast(*enc1, s, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2, buf_eh.data(), buf_zin.data(), false, tmp);
+            linear_fast(*enc1b, s + split_dim, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2b, buf_eh.data(), buf_zin.data() + latent_a, false, tmp);
+        }
         for (int i = 0; i < a_dim; ++i) buf_zin[latent_dim + i] = a[i];
         for (int i = 0; i < in_pred; ++i) buf_znorm[i] = buf_zin[i] * input_scale;
 
@@ -285,7 +375,12 @@ public:
         // 3. 残差合成 + readout（支持 out_s == s 原地覆盖）
         for (int i = 0; i < latent_dim; ++i)
             buf_zin[i] += buf_f1[i] + g0 * buf_f2[i] + g1 * buf_f3[i];
-        linear_fast(*readout, buf_zin.data(), out_s, false, tmp);
+        if (split_dim <= 0) {
+            linear_fast(*readout, buf_zin.data(), out_s, false, tmp);
+        } else {
+            linear_fast(*readout, buf_zin.data(), out_s, false, tmp);
+            linear_fast(*readout_b, buf_zin.data() + latent_a, out_s + split_dim, false, tmp);
+        }
     }
 
 
@@ -307,7 +402,7 @@ public:
 
         auto dz = add(out_f1, add(gate_mul(gates, 0, out_f2), gate_mul(gates, 1, out_f3)));
         auto z_pred = add(z_enc, dz);
-        auto s_hat = readout->forward(z_pred, false);
+        auto s_hat = decode(z_pred);
         return {z_pred, s_hat, gates, z_enc};
     }
 
@@ -353,6 +448,21 @@ public:
             }
             ind.fitness = total_rew;
         };
+
+        if (!ga_rl_enabled) {
+            // GA/RL 关：不繁衍、不做 RL；但梦境照样刷新冠军这一条（梦境线保持活的）
+            eval_ind(population.at(0));
+            float_vec feat0 = env.extract_policy_features(cur_state, 0);
+            float_vec logits0(a_dim, 0.0f);
+            int f_sz = static_cast<int>(feat0.size());
+            for (int a = 0; a < a_dim; ++a) {
+                float sum = 0.0f;
+                for (int f = 0; f < f_sz; ++f) sum += population.at(0).genes.at(a * (f_sz + 1) + f) * feat0.at(f);
+                sum += population.at(0).genes.at(a * (f_sz + 1) + f_sz);
+                logits0.at(a) = sum;
+            }
+            return env.decode_action(logits0);
+        }
 
         for (auto& ind : population) eval_ind(ind);
         std::sort(population.begin(), population.end(), [](const auto& a, const auto& b) { return a.fitness > b.fitness; });
@@ -436,7 +546,7 @@ public:
                 auto o = forward_jepa(bx, true);
                 auto z_tgt = ema_encode(by);
                 auto l_lat  = mse_plain(o.z_pred, z_tgt);
-                auto l_read = mse_plain(o.s_hat, by);
+                auto l_read = scale_tensor(mse_plain(o.s_hat, by), 0.2f);   // 在线 readout 权重压小
                 auto l_gate = gate_tax_loss(o.gates, tax2, tax3);
                 auto bloss = add(add(l_lat, l_read), l_gate);
                 lora_opt->zero_grad();

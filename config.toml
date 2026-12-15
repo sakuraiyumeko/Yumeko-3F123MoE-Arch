@@ -18,8 +18,10 @@ enc_hidden = 32
 vic_gamma = 1.0
 vic_var_w = 1.0
 vic_cov_w = 0.04
-ema_tau = 0.95
+ema_tau = 0.99
 f2_out_scale = 1.0
+lr_anneal = true
+read_weighted = false
 
 [lora]
 enabled = true

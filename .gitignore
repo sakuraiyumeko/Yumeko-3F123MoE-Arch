@@ -14,3 +14,6 @@
 x64/
 Debug/
 Release/
+
+# internal blueprint (not public)
+blueprint.md

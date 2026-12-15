@@ -325,6 +325,30 @@ inline tensor_ptr mse_plain(const tensor_ptr& pred, const tensor_ptr& target) {
     return loss;
 }
 
+// 逐维加权的 MSE：loss = Σ w[col]·(pred−target)² / N
+inline tensor_ptr mse_weighted(const tensor_ptr& pred, const tensor_ptr& target, const std::vector<float>& w) {
+    auto loss = make_tensor(1, 1);
+    loss->prev = {pred};
+    tensor *pp = pred.get(), *pt = target.get(), *pl = loss.get();
+    const int cols = pp->cols;
+    const float n = (float)pp->data.size();
+    float sum = 0.0f;
+    for (size_t i = 0; i < pp->data.size(); ++i) {
+        int j = (int)(i % cols);
+        float d = pp->data.at(i) - pt->data.at(i);
+        sum += w.at(j) * d * d;
+    }
+    pl->data.at(0) = sum / n;
+    loss->backward_fn = [pp, pt, pl, n, cols, w]() {
+        float g0 = pl->grad.at(0) * 2.0f / n;
+        for (size_t i = 0; i < pp->data.size(); ++i) {
+            int j = (int)(i % cols);
+            pp->grad.at(i) += w.at(j) * (pp->data.at(i) - pt->data.at(i)) * g0;
+        }
+    };
+    return loss;
+}
+
 // 门控算力税（只要税，不要 mse）
 inline tensor_ptr gate_tax_loss(const tensor_ptr& gate, float tax2, float tax3) {
     auto loss = make_tensor(1, 1);
