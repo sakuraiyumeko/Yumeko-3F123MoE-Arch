@@ -7,7 +7,7 @@ f2_hidden = 12
 f3_hidden = 24
 gate_hidden = 16
 input_scale = 0.15
-pretrain_epochs = 550
+pretrain_epochs = 6000
 pretrain_lr = 0.02
 tax2 = 0.002
 tax3 = 0.015
@@ -25,6 +25,10 @@ update_iters = 2
 pop_size = 24
 elite_count = 4
 fresh_blood = 4
-dream_horizon = 32
-mutation_std = 0.12
+dream_horizon = 48
+mutation_std = 0.30
 rl_nudge_std = 0.06
+
+[maze]
+# 射线视觉：true = 沿四个方向看出去的距离；false = 只看相邻格是否阻塞
+ray_vision = false

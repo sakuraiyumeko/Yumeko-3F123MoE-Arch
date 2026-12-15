@@ -62,6 +62,12 @@ struct sandbox_env {
                                                        const float_vec& action,
                                                        int step) const = 0;
 
+    // 4b.（可选钩子）state 里有些位是「静态事实」——比如迷宫墙垣，从 f0 数据库按坐标查出来的。
+    //     梦境每推演一步、真实每走一步之后，taylor_agent 都会调它；
+    //     在这里用 state 里的坐标把那些位重新查一遍（当场查表，零幻觉）。
+    //     默认什么都不做 —— 没有静态事实的沙盒（比如 flappy）不用管。
+    virtual void refresh_static(float_vec& state) const {}
+
     // 5. 策略基因：先验采样 / 边界约束。布局见文件头。
     virtual float_vec sample_prior_genome(std::mt19937& rng) const = 0;
     virtual void clamp_genome(float_vec& genes) const = 0;

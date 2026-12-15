@@ -2,6 +2,7 @@
 #include "flappy_sandbox.hpp"
 #include "braille_canvas.hpp"
 #include "taylor_agent.hpp"
+#include "i18n.hpp"
 #include <cstdio>
 #include <string>
 
@@ -63,41 +64,46 @@ inline void draw_flappy_world(braille_canvas& canvas, const flappy_sandbox& env,
 inline std::string flappy_hud_line(int cy, const flappy_sandbox& env, const taylor_agent& agent, const flappy_hud& hud) {
     char info[160];
 
-    if (cy == 1) return "\033[1;37m=== 解耦内核状态 (config.toml 驱动) ===\033[0m";
+    if (cy == 1) return T("\033[1;37m=== 解耦内核状态 (config.toml 驱动) ===\033[0m",
+                          "\033[1;37m=== decoupled kernel (config.toml driven) ===\033[0m");
     if (cy == 2) {
-        snprintf(info, sizeof(info), "控制模式 [M]: %s",
-                 hud.auto_pilot ? "\033[1;32mAI 梦境托管\033[0m" : "\033[1;33m手动 (空格)\033[0m");
+        snprintf(info, sizeof(info), T("控制模式 [M]: %s", "control [M]: %s"),
+                 hud.auto_pilot ? T("\033[1;32mAI 梦境托管\033[0m", "\033[1;32mAI dream pilot\033[0m")
+                                : T("\033[1;33m手动 (空格)\033[0m", "\033[1;33mmanual (space)\033[0m"));
         return info;
     }
     if (cy == 3) {
-        const char* g_name = (hud.grav_mode == 0) ? "地球标准 (9.8)"
-                           : (hud.grav_mode == 1 ? "\033[1;33m月球低重 (3.2)\033[0m"
-                                                 : "\033[1;35m木星超重 (18.5)\033[0m");
-        snprintf(info, sizeof(info), "重力法则 [G]: %s", g_name);
+        const char* g_name = (hud.grav_mode == 0) ? T("地球标准 (9.8)", "Earth (9.8)")
+                           : (hud.grav_mode == 1 ? T("\033[1;33m月球低重 (3.2)\033[0m", "\033[1;33mMoon low-g (3.2)\033[0m")
+                                                 : T("\033[1;35m木星超重 (18.5)\033[0m", "\033[1;35mJupiter high-g (18.5)\033[0m"));
+        snprintf(info, sizeof(info), T("重力法则 [G]: %s", "gravity [G]: %s"), g_name);
         return info;
     }
-    if (cy == 5) return "\033[1;37m=== 梦境进化 (GA + RL 策略脑) ===\033[0m";
-    if (cy == 6) { snprintf(info, sizeof(info), "梦境代数: 第 %d 代 (种群:%d)", agent.generation, agent.pop_size); return info; }
-    if (cy == 7) { snprintf(info, sizeof(info), "冠军适应度: %+6.1f", agent.population.at(0).fitness); return info; }
-    if (cy == 9) return "\033[1;37m=== JEPA (f1~f3) + 在线 LoRA ===\033[0m";
-    if (cy == 10) return "\033[36mf1 [线性惯性]\033[0m " + make_bar(1.0f);
-    if (cy == 11) { snprintf(info, sizeof(info), "\033[32mf2 [有界受力]\033[0m %s %3.0f%%",
+    if (cy == 5) return T("\033[1;37m=== 梦境进化 (GA + RL 策略脑) ===\033[0m",
+                          "\033[1;37m=== dream evolution (GA + RL policy) ===\033[0m");
+    if (cy == 6) { snprintf(info, sizeof(info), T("梦境代数: 第 %d 代 (种群:%d)", "generation %d (pop %d)"), agent.generation, agent.pop_size); return info; }
+    if (cy == 7) { snprintf(info, sizeof(info), T("冠军适应度: %+6.1f", "champion fitness: %+6.1f"), agent.population.at(0).fitness); return info; }
+    if (cy == 9) return T("\033[1;37m=== JEPA (f1~f3) + 在线 LoRA ===\033[0m",
+                          "\033[1;37m=== JEPA (f1~f3) + online LoRA ===\033[0m");
+    if (cy == 10) return T("\033[36mf1 [线性惯性]\033[0m ", "\033[36mf1 [linear inertia]\033[0m ") + make_bar(1.0f);
+    if (cy == 11) { snprintf(info, sizeof(info), T("\033[32mf2 [有界受力]\033[0m %s %3.0f%%", "\033[32mf2 [bounded forces]\033[0m %s %3.0f%%"),
                              make_bar(agent.last_f2_wake).c_str(), agent.last_f2_wake * 100); return info; }
-    if (cy == 12) { snprintf(info, sizeof(info), "\033[31mf3 [突变奇点]\033[0m %s %3.0f%%",
+    if (cy == 12) { snprintf(info, sizeof(info), T("\033[31mf3 [突变奇点]\033[0m %s %3.0f%%", "\033[31mf3 [jerk / singularity]\033[0m %s %3.0f%%"),
                              make_bar(agent.last_f3_wake).c_str(), agent.last_f3_wake * 100); return info; }
     if (cy == 13) {
-        snprintf(info, sizeof(info), "在线 LoRA [L]: %s (微调:%d)",
-                 agent.lora_enabled ? "\033[1;32m开启\033[0m" : "\033[1;31m关闭\033[0m", agent.lora_updates);
+        snprintf(info, sizeof(info), T("在线 LoRA [L]: %s (微调:%d)", "online LoRA [L]: %s (updates:%d)"),
+                 agent.lora_enabled ? T("\033[1;32m开启\033[0m", "\033[1;32mon\033[0m")
+                                    : T("\033[1;31m关闭\033[0m", "\033[1;31moff\033[0m"), agent.lora_updates);
         return info;
     }
     if (cy == 14) {
         return agent.lora_adapting_now
-             ? "\033[1;43;30m [⚡ LoRA 正在重写物理脑!] \033[0m"
-             : "\033[32m [✓ 物理预测精准，主干锁定] \033[0m";
+             ? T("\033[1;43;30m [⚡ LoRA 正在重写物理脑!] \033[0m", "\033[1;43;30m [⚡ LoRA rewriting the physics brain!] \033[0m")
+             : T("\033[32m [✓ 物理预测精准，主干锁定] \033[0m", "\033[32m [✓ prediction accurate, base locked] \033[0m");
     }
-    if (cy == 17) return "\033[1;37m=== 交互按键 ===\033[0m";
-    if (cy == 18) return " [M] 切换 AI / 手动 | [SPACE] 振翅";
-    if (cy == 19) return " [G] 篡改重力 | [L] 开关LoRA | [R] 重置";
-    if (cy == 20) return " [Q] 退出";
+    if (cy == 17) return T("\033[1;37m=== 交互按键 ===\033[0m", "\033[1;37m=== keys ===\033[0m");
+    if (cy == 18) return T(" [M] 切换 AI / 手动 | [SPACE] 振翅", " [M] AI / manual | [SPACE] flap");
+    if (cy == 19) return T(" [G] 篡改重力 | [L] 开关LoRA | [R] 重置", " [G] gravity | [L] LoRA | [R] reset");
+    if (cy == 20) return T(" [Q] 退出", " [Q] quit");
     return "";
 }

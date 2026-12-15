@@ -81,6 +81,7 @@ inline void braille_append_frame(std::string& out, const braille_canvas& canvas,
                     else if (c == 2) out += "\033[1;32m";
                     else if (c == 3) out += "\033[1;31m";
                     else if (c == 4) out += "\033[90m";
+                    else if (c == 5) out += "\033[1;37m";
                     last_c = c;
                 }
                 char32_t cp = 0x2800 + d;
@@ -102,3 +103,18 @@ inline std::string make_bar(float val, int width = 18) {
     for (int i = 0; i < width; ++i) s += (i < filled) ? "█" : "░";
     return s + "]";
 }
+
+// 取当前控制台窗口的字符行列数（拿不到就用 160×45）
+#ifdef _WIN32
+#include <windows.h>
+inline void get_console_size(int& cols, int& rows) {
+    cols = 160; rows = 45;
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+    }
+}
+#else
+inline void get_console_size(int& cols, int& rows) { cols = 160; rows = 45; }
+#endif

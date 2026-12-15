@@ -50,11 +50,14 @@
  micro_autograd.hpp    TOML 读取器 + 微自动微分引擎（tensor / 算子 / LoRA / Adam）
  sandbox_env.hpp       ★ 沙盒契约：7 个纯虚函数 + 基因布局 + 调用时序（写新沙盒看这个）
  taylor_agent.hpp      双脑：世界模型 f1~f3 + 在线 LoRA + 梦境 GA/RL
- flappy_sandbox.hpp    flappy 沙盒实现（128 行）
+ flappy_sandbox.hpp    flappy 沙盒实现
+ grid_sandbox.hpp      f0 外部数据库迷宫沙盒（上下文切片 + 写回 + refresh_static）
  dummy_sandbox.hpp     最小示例沙盒（57 行，照抄这个写自己的）
- braille_canvas.hpp    Braille 亚像素画布 + 整帧 ANSI 编码
- flappy_ui.hpp         flappy 专用画面：世界 / 梦境轨迹 / 右侧 HUD
- main.cpp              驱动层（111 行）：config → sandbox → agent → 每帧循环 → 渲染
+ braille_canvas.hpp    Braille 亚像素画布 + 整帧 ANSI 编码 + 控制台尺寸
+ flappy_ui.hpp         flappy 专用绘制与 HUD
+ run_flappy.hpp        flappy 主循环
+ run_maze.hpp          f0 迷宫绘制 / HUD / 主循环
+ main.cpp              控制台初始化 + 沙盒选择菜单（也可 argv 直通）
  config.toml           超参数（删掉也能跑，代码里有默认值）
  build.bat             g++ -O3 -march=native -ffast-math -std=c++17 main.cpp -o main.exe
 ```
@@ -64,8 +67,8 @@
 1. 继承 `sandbox_env`，实现 7 个纯虚函数 —— 长度参考 `dummy_sandbox.hpp`：
    `state_dim` / `action_dim` / `generate_pretrain_data` / `extract_policy_features` /
    `decode_action` / `evaluate_dream_step` / `clamp_genome` / `sample_prior_genome`
-2. 在 `main.cpp` 里把 `flappy_sandbox env;` 换成你的类，接上 `step_real` 和绘制
-3. 完 —— `taylor_agent.hpp` 里没有一行 flappy 的代码
+2. 写一份 `run_<你的沙盒>.hpp`（照 `run_maze.hpp`），再在 `main.cpp` 菜单里添一项
+3. 完 —— `taylor_agent.hpp` 里没有一行具体沙盒的代码
 
 **策略基因布局**（`taylor_agent` 按这个下标读你的 genes，`F` = 特征维数）：
 
@@ -80,13 +83,19 @@
 
 ```bash
 g++ -O2 -std=c++17 main.cpp -o main.exe
-./main.exe
+./main.exe              # 进菜单选沙盒
+./main.exe flappy       # 直通
+./main.exe maze         # 直通
 ```
 
 > **平台限制**：Windows only。用了 `conio.h`（`_kbhit` / `_getch`）和 Win32 控制台 API
 > （`SetConsoleOutputCP`、虚拟终端序列、最大化窗口）。
 
 ## 操作
+
+菜单：`1` Flappy · `2` Grid Maze · `Q` 退出。沙盒里按 `Q` 返回菜单。
+
+### Flappy
 
 | 键 | 作用 |
 |---|---|
@@ -95,7 +104,19 @@ g++ -O2 -std=c++17 main.cpp -o main.exe
 | `G` | 切换重力：地球 9.8 / 月球 3.2 / 木星 18.5 |
 | `L` | 开关在线 LoRA |
 | `R` | 重置（清 LoRA、重生种群、重置游戏） |
-| `Q` | 退出 |
+| `Q` | 返回菜单 |
+
+### Grid Maze（f0 外部数据库）
+
+| 键 | 作用 |
+|---|---|
+| `L` | 开关在线 LoRA |
+| `R` | 清空 f0 知识重探 / 重置适配 |
+| `Q` | 返回菜单 |
+
+状态 s = `[x, y, 墙↑, 墙→, 墙↓, 墙←]`（后四位是当场查 f0 的**上下文切片**）；
+动作 a = 4 维 one-hot；f0 初始全未知，真实每走一步把周围 3×3 写回；
+梦境里每推完一步，`refresh_static()` 用预测坐标重查 f0（**数据库梦境里也能查**）。
 
 ## 实测
 
@@ -105,6 +126,9 @@ g++ -O2 -std=c++17 main.cpp -o main.exe
   最大下落 `½·3.2·1.44² ≈ 3.3 m`，而缺口中心最大落差 `7.4 − 2.6 = 4.8 m`；
   一次拍翅上升 `4.6²/(2·3.2) = 3.3 m`，缺口有效窗口只有 `2×(1.5−0.28) = 2.44 m`。
   上升跳穿、下落追不上 —— 不是 AI 菜，是这组参数下真的到不了。
+
+Grid Maze（f0）：最短路径 27 步；第 64 帧首次通关，4000 帧 146 胜（理论上限 148）；
+`explored` 随写回增长，走过的路都进了 f0。
 
 ## License
 

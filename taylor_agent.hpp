@@ -22,14 +22,14 @@ public:
     // 超参数 (从 TOML 加载)
     int f2_hidden = 12, f3_hidden = 24, gate_hidden = 16;
     float input_scale = 0.15f, pretrain_lr = 0.02f, tax2 = 0.002f, tax3 = 0.015f;
-    int pretrain_epochs = 550;
+    int pretrain_epochs = 6000;
 
     bool lora_enabled = true;
     int lora_rank = 2, replay_cap = 64, lora_iters = 2;
     float lora_lr = 0.01f, lora_wd = 0.01f, lora_thresh = 0.12f;
 
-    int pop_size = 24, elite_count = 4, fresh_blood = 4, dream_horizon = 32;
-    float mut_std = 0.12f, rl_nudge_std = 0.06f;
+    int pop_size = 24, elite_count = 4, fresh_blood = 4, dream_horizon = 48;
+    float mut_std = 0.30f, rl_nudge_std = 0.06f;
 
     // 运行时状态监控 (供 UI/示波器读取)
     int generation = 1;
@@ -60,7 +60,7 @@ public:
         f3_hidden       = cfg.get_i("jepa.f3_hidden", 24);
         gate_hidden     = cfg.get_i("jepa.gate_hidden", 16);
         input_scale     = cfg.get_f("jepa.input_scale", 0.15f);
-        pretrain_epochs = cfg.get_i("jepa.pretrain_epochs", 550);
+        pretrain_epochs = cfg.get_i("jepa.pretrain_epochs", 6000);
         pretrain_lr     = cfg.get_f("jepa.pretrain_lr", 0.02f);
         tax2            = cfg.get_f("jepa.tax2", 0.002f);
         tax3            = cfg.get_f("jepa.tax3", 0.015f);
@@ -76,8 +76,8 @@ public:
         pop_size        = cfg.get_i("ga_rl.pop_size", 24);
         elite_count     = cfg.get_i("ga_rl.elite_count", 4);
         fresh_blood     = cfg.get_i("ga_rl.fresh_blood", 4);
-        dream_horizon   = cfg.get_i("ga_rl.dream_horizon", 32);
-        mut_std         = cfg.get_f("ga_rl.mutation_std", 0.12f);
+        dream_horizon   = cfg.get_i("ga_rl.dream_horizon", 48);
+        mut_std         = cfg.get_f("ga_rl.mutation_std", 0.30f);
         rl_nudge_std    = cfg.get_f("ga_rl.rl_nudge_std", 0.06f);
 
         s_dim = env.state_dim();
@@ -163,6 +163,7 @@ public:
 
                 auto [nxt_t, gt_t] = predict_world(in_t, lora_enabled);
                 for (int i = 0; i < s_dim; ++i) st.at(i) = nxt_t->data.at(i);
+                env.refresh_static(st);   // 静态事实（f0 切片）当场重查
                 float f3_wake = gt_t->data.at(1);
 
                 ind.dream_states.push_back(st);
