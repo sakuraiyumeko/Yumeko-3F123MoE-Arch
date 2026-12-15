@@ -252,7 +252,10 @@ inline tensor_ptr act_relu(const tensor_ptr& X) {
 inline tensor_ptr act_sigmoid(const tensor_ptr& X) {
     auto out = make_tensor(X->rows, X->cols);
     tensor *pX = X.get(), *pO = out.get();
-    for (size_t i = 0; i < pX->data.size(); ++i) pO->data.at(i) = 1.0f / (1.0f + std::exp(-pX->data.at(i)));
+    for (size_t i = 0; i < pX->data.size(); ++i) {
+        float z = std::clamp(-pX->data.at(i), -60.0f, 60.0f);   // 防 exp 溢出成 inf
+        pO->data.at(i) = 1.0f / (1.0f + std::exp(z));
+    }
     if (tensor::grad_enabled) {
         out->prev = {X};
         out->backward_fn = [pX, pO]() {
@@ -278,6 +281,147 @@ inline tensor_ptr mse_gate_loss(const tensor_ptr& pred, const tensor_ptr& target
             pg->grad.at(i * 2 + 0) += (tax2 / pg->rows) * g0;
             pg->grad.at(i * 2 + 1) += (tax3 / pg->rows) * g0;
         }
+    };
+    return loss;
+}
+
+// ============================================================================
+// 2b. Phase 2 — JEPA 需要的额外算子
+// ============================================================================
+
+// 列拼接: [A | B]  (rows 相同)
+inline tensor_ptr concat_cols(const tensor_ptr& A, const tensor_ptr& B) {
+    auto out = make_tensor(A->rows, A->cols + B->cols);
+    tensor *pA = A.get(), *pB = B.get(), *pO = out.get();
+    for (int i = 0; i < pA->rows; ++i) {
+        for (int j = 0; j < pA->cols; ++j) pO->data.at(i * pO->cols + j) = pA->data.at(i * pA->cols + j);
+        for (int j = 0; j < pB->cols; ++j) pO->data.at(i * pO->cols + pA->cols + j) = pB->data.at(i * pB->cols + j);
+    }
+    if (tensor::grad_enabled) {
+        out->prev = {A, B};
+        out->backward_fn = [pA, pB, pO]() {
+            for (int i = 0; i < pA->rows; ++i) {
+                for (int j = 0; j < pA->cols; ++j) pA->grad.at(i * pA->cols + j) += pO->grad.at(i * pO->cols + j);
+                for (int j = 0; j < pB->cols; ++j) pB->grad.at(i * pB->cols + j) += pO->grad.at(i * pO->cols + pA->cols + j);
+            }
+        };
+    }
+    return out;
+}
+
+// 纯 MSE（无 gate）
+inline tensor_ptr mse_plain(const tensor_ptr& pred, const tensor_ptr& target) {
+    auto loss = make_tensor(1, 1);
+    loss->prev = {pred};
+    tensor *pp = pred.get(), *pt = target.get(), *pl = loss.get();
+    const float n = (float)pp->data.size();
+    float sum = 0.0f;
+    for (size_t i = 0; i < pp->data.size(); ++i) { float d = pp->data.at(i) - pt->data.at(i); sum += d * d; }
+    pl->data.at(0) = sum / n;
+    loss->backward_fn = [pp, pt, pl, n]() {
+        float g0 = pl->grad.at(0) * 2.0f / n;
+        for (size_t i = 0; i < pp->data.size(); ++i) pp->grad.at(i) += (pp->data.at(i) - pt->data.at(i)) * g0;
+    };
+    return loss;
+}
+
+// 门控算力税（只要税，不要 mse）
+inline tensor_ptr gate_tax_loss(const tensor_ptr& gate, float tax2, float tax3) {
+    auto loss = make_tensor(1, 1);
+    loss->prev = {gate};
+    tensor *pg = gate.get(), *pl = loss.get();
+    const int rows = pg->rows;
+    float tax_sum = 0.0f;
+    for (int i = 0; i < rows; ++i) tax_sum += tax2 * pg->data.at(i * 2 + 0) + tax3 * pg->data.at(i * 2 + 1);
+    pl->data.at(0) = tax_sum / rows;
+    loss->backward_fn = [pg, pl, rows, tax2, tax3]() {
+        float g0 = pl->grad.at(0);
+        for (int i = 0; i < rows; ++i) {
+            pg->grad.at(i * 2 + 0) += (tax2 / rows) * g0;
+            pg->grad.at(i * 2 + 1) += (tax3 / rows) * g0;
+        }
+    };
+    return loss;
+}
+
+// VICReg 的两项：variance hinge + off-diagonal covariance（手推 backward）
+//   L = var_w * (1/d)·Σ_j max(0, γ − std_j)  +  cov_w * (1/d)·Σ_{a≠b} C_ab²
+inline tensor_ptr vicreg_loss(const tensor_ptr& z, float gamma, float var_w, float cov_w, float eps = 1e-4f) {
+    auto loss = make_tensor(1, 1);
+    loss->prev = {z};
+    tensor* pz = z.get();
+    tensor* pl = loss.get();
+    const int n = pz->rows, d = pz->cols;
+
+    std::vector<float> mu(d, 0.0f);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < d; ++j) mu[j] += pz->data.at(i * d + j);
+    for (int j = 0; j < d; ++j) mu[j] /= (float)n;
+
+    std::vector<float> X(pz->data.size());
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < d; ++j) X[i * d + j] = pz->data.at(i * d + j) - mu[j];
+
+    std::vector<float> sd(d, 0.0f);
+    for (int j = 0; j < d; ++j) {
+        float v = 0.0f;
+        for (int i = 0; i < n; ++i) { float c = X[i * d + j]; v += c * c; }
+        v /= (float)n;
+        sd[j] = std::sqrt(v + eps);
+    }
+
+    float var_term = 0.0f;
+    for (int j = 0; j < d; ++j) var_term += std::max(0.0f, gamma - sd[j]);
+    var_term /= (float)d;
+
+    std::vector<float> C(d * d, 0.0f);
+    for (int a = 0; a < d; ++a)
+        for (int b = 0; b < d; ++b) {
+            float s = 0.0f;
+            for (int i = 0; i < n; ++i) s += X[i * d + a] * X[i * d + b];
+            C[a * d + b] = s / (float)n;
+        }
+
+    float cov_term = 0.0f;
+    for (int a = 0; a < d; ++a)
+        for (int b = 0; b < d; ++b) if (a != b) cov_term += C[a * d + b] * C[a * d + b];
+    cov_term /= (float)d;
+
+    pl->data.at(0) = var_w * var_term + cov_w * cov_term;
+
+    // ---- backward ----
+    std::vector<float> gX(pz->data.size(), 0.0f);
+
+    if (cov_w != 0.0f) {
+        std::vector<float> M(d * d, 0.0f);            // ∂L/∂C（非对角）
+        for (int a = 0; a < d; ++a)
+            for (int b = 0; b < d; ++b) if (a != b) M[a * d + b] = cov_w * 2.0f * C[a * d + b] / (float)d;
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < d; ++a) {
+                float s = 0.0f;
+                for (int b = 0; b < d; ++b) s += X[i * d + b] * M[a * d + b];
+                gX[i * d + a] += 2.0f * s / (float)n;
+            }
+    }
+
+    for (int j = 0; j < d; ++j) {
+        if (sd[j] < gamma) {
+            float coef = -var_w / (float)d / ((float)n * sd[j]);
+            for (int i = 0; i < n; ++i) gX[i * d + j] += coef * X[i * d + j];
+        }
+    }
+
+    // 中心化：每列减去列均值（梯度也要投影掉）
+    for (int j = 0; j < d; ++j) {
+        float m2 = 0.0f;
+        for (int i = 0; i < n; ++i) m2 += gX[i * d + j];
+        m2 /= (float)n;
+        for (int i = 0; i < n; ++i) gX[i * d + j] -= m2;
+    }
+
+    loss->backward_fn = [pz, pl, gX]() {
+        float g0 = pl->grad.at(0);
+        for (size_t i = 0; i < gX.size(); ++i) pz->grad.at(i) += gX[i] * g0;
     };
     return loss;
 }

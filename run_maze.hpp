@@ -124,7 +124,7 @@ inline void run_maze(const toml_config& cfg) {
         for (int i = 1; i < 4; ++i) if (act.at(i) > act.at(d)) d = i;
         bool won = env.step_real(d);
         float_vec next_s = env.current_state();
-        if (!won) agent.observe_and_adapt(prev_s, act, next_s);
+        if (!won) agent.observe_and_adapt(prev_s, act, next_s, &env);
 
         draw_maze_world(canvas, env, agent);
 

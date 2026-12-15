@@ -67,7 +67,7 @@ inline void run_flappy(const toml_config& cfg) {
         float_vec next_s = {env.bird_y, env.bird_vy};
 
         // 4. 观察真实转移 → 惊讶度驱动的在线 LoRA
-        agent.observe_and_adapt(prev_s, act, next_s);
+        agent.observe_and_adapt(prev_s, act, next_s, &env);
 
         hud.do_flap = (act.at(0) > 0.5f);
 
