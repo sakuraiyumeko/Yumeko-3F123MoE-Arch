@@ -89,11 +89,22 @@ struct flappy_sandbox : public sandbox_env {
     }
 
     void clamp_genome(float_vec& g) const override {
+        int n = (int)g.size();
+        if (n <= 5) {          // 旧布局: [w0,w1,w2,bias,thrift]
+            g.at(0) = std::clamp(g.at(0), -3.5f, -0.3f);
+            g.at(1) = std::clamp(g.at(1), -2.5f,  0.0f);
+            g.at(2) = std::clamp(g.at(2), -1.0f,  1.0f);
+            g.at(3) = std::clamp(g.at(3), -1.5f,  1.2f);
+            g.at(4) = std::clamp(g.at(4),  0.0f,  1.5f);
+            return;
+        }
+        // 扩展布局（taylor_agent 追加了 latent 权重）: [env权×3 | latent权 | bias | thrift]
         g.at(0) = std::clamp(g.at(0), -3.5f, -0.3f);
         g.at(1) = std::clamp(g.at(1), -2.5f,  0.0f);
         g.at(2) = std::clamp(g.at(2), -1.0f,  1.0f);
-        g.at(3) = std::clamp(g.at(3), -1.5f,  1.2f);
-        g.at(4) = std::clamp(g.at(4),  0.0f,  1.5f);
+        for (int i = 3; i < n - 2; ++i) g.at(i) = std::clamp(g.at(i), -3.0f, 3.0f);
+        g.at(n - 2) = std::clamp(g.at(n - 2), -1.5f,  1.2f);
+        g.at(n - 1) = std::clamp(g.at(n - 1),  0.0f,  1.5f);
     }
 
     float_vec sample_prior_genome(std::mt19937& r) const override {

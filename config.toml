@@ -40,6 +40,8 @@ fresh_blood = 4
 dream_horizon = 48
 mutation_std = 0.30
 rl_nudge_std = 0.06
+interval = 4
+potential_gamma = 1.0
 
 [maze]
 # 射线视觉：true = 沿四个方向看出去的距离；false = 只看相邻格是否阻塞

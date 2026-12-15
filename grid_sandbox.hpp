@@ -172,6 +172,7 @@ struct grid_sandbox : public sandbox_env {
 
     // ---- sandbox_env ----
     int state_dim() const override  { return 6; }
+
     int action_dim() const override { return 4; }
 
     // 梦境里走完一步后：把坐标 round 回格子，然后重查 f0 的四个感官值
@@ -233,18 +234,28 @@ struct grid_sandbox : public sandbox_env {
         return a;
     }
 
-    std::pair<float, bool> evaluate_dream_step(const float_vec& next_s, const float_vec&, int) const override {
+    // ---- 势能式奖励：Φ(s) = −BFS 到目标的距离（越近越大），每步由 taylor_agent 算 γΦ(s')−Φ(s) ----
+    bool uses_potential() const override { return true; }
+    float potential(const float_vec& st) const override {
+        int x = (int)std::lround(st.at(0));
+        int y = (int)std::lround(st.at(1));
+        if (x < 0 || x >= W || y < 0 || y >= H) return -1000.0f;
+        int gd = goal_dist.at(y * W + x);
+        if (gd < 0) return -1000.0f;
+        return -(float)gd;
+    }
+
+    std::pair<float, bool> evaluate_dream_step(const float_vec& next_s, const float_vec&, int step) const override {
         int x = (int)std::lround(next_s.at(0));
         int y = (int)std::lround(next_s.at(1));
-        if (x < 0 || x >= W || y < 0 || y >= H) return {-50.0f, true};
+        if (x < 0 || x >= W || y < 0 || y >= H) return {-10000.0f, true};
 
         int gd = goal_dist.at(y * W + x);
-        if (gd < 0) return {-50.0f, true};    // 梦里踩进墙里了
-        if (gd == 0) return {100.0f, true};   // 到目标
+        if (gd < 0) return {-10000.0f, true};    // 梦里踩进墙里了
+        if (gd == 0) return {10000.0f, true};    // 到目标：巨大奖励
 
-        // 势阱：用 BFS 真实最短距离（不是 Manhattan）
-        float rew = -1.0f - 2.0f * (float)gd / 40.0f;
-        return {rew, false};
+        float hs = 1.0f + (float)step;           // 距离分改由势能差承担；这里只剩时间成本
+        return {-0.02f * hs * hs, false};
     }
 
     void clamp_genome(float_vec& g) const override {

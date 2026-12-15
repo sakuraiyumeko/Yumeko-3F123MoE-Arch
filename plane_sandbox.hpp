@@ -10,7 +10,9 @@
 // ============================================================================
 struct plane_sandbox : public sandbox_env {
     static constexpr float W = 640.0f, H = 480.0f;   // 480p
-    static constexpr float REW_A = 0.1f, REW_B = 0.01f, REW_C = -1.0f;
+    // 升级版奖励： r(x) = A/(1+u) + B((1+u)^(1/4) - 1) + D,  u = (x/k)^2
+    //   k=100, A=20, B=-52.85, D=0  →  r(0)=20, r(100)=0, x>100 为负, 单调递减
+    static constexpr float REW_A = 20.0f, REW_B = -52.85f, REW_D = 0.0f, REW_K = 100.0f;
     static constexpr float STEP_COST = 0.02f;        // 每步的代价（逼它少绕路）
     static constexpr int   SUB  = 4;                 // 每帧拆成 4 个子步
     static constexpr float ACC  = 0.33f;             // 每子步加速度 → 极限速度 ~15 px/帧
@@ -46,6 +48,7 @@ struct plane_sandbox : public sandbox_env {
     }
 
     int state_dim() const override  { return 4; }
+
     int action_dim() const override { return 2; }
 
     void generate_pretrain_data(int n_samples, tensor_ptr& X_sa, tensor_ptr& Y_next_s) override {
@@ -88,13 +91,22 @@ struct plane_sandbox : public sandbox_env {
         return {std::clamp(logits.at(0), -1.0f, 1.0f), std::clamp(logits.at(1), -1.0f, 1.0f)};
     }
 
-    std::pair<float, bool> evaluate_dream_step(const float_vec& ns, const float_vec&, int) const override {
+    // ---- 势能式奖励（③）：Φ(s) = 距离势阱，每步由 taylor_agent 算 γΦ(s') − Φ(s) ----
+    bool uses_potential() const override { return true; }
+    float potential(const float_vec& st) const override {
+        float d = dist_to_goal(st.at(0), st.at(1));
+        float u = (d / REW_K) * (d / REW_K);
+        return REW_A / (1.0f + u) + REW_B * (std::pow(1.0f + u, 0.25f) - 1.0f) + REW_D;
+    }
+
+    std::pair<float, bool> evaluate_dream_step(const float_vec& ns, const float_vec&, int step) const override {
         float px = ns.at(0), py = ns.at(1);
         // 梦里跑出场地（或预测成 NaN）→ 判死，防止递归推演数值爆炸
-        if (!(px >= -1.0f && px <= W + 1.0f && py >= -1.0f && py <= H + 1.0f)) return {-50.0f, true};
+        if (!(px >= -1.0f && px <= W + 1.0f && py >= -1.0f && py <= H + 1.0f)) return {-10000.0f, true};
         float d = dist_to_goal(px, py);
-        if (d < HIT_R) return {100.0f, true};
-        return {1.0f / (REW_A + REW_B * d * d) + REW_C - STEP_COST, false};
+        if (d < HIT_R) return {10000.0f, true};   // 到达奖励巨大
+        float hs = 1.0f + static_cast<float>(step);
+        return {-STEP_COST * hs * hs, false};     // 距离分改由势能差承担；这里只剩时间成本
     }
 
     void clamp_genome(float_vec& g) const override {

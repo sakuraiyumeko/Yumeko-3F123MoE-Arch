@@ -40,6 +40,8 @@ public:
 
     int pop_size = 24, elite_count = 4, fresh_blood = 4, dream_horizon = 48;
     float mut_std = 0.30f, rl_nudge_std = 0.06f;
+    int ga_interval = 4;         // 每 N 帧才跑一次 GA/RL（其余帧只用冠军）
+    float potential_gamma = 1.0f; // 势能差奖励的 γ
 
     // 运行时状态监控 (供 UI/示波器读取)
     int generation = 1;
@@ -54,6 +56,8 @@ public:
 
 private:
     int s_dim = 0, a_dim = 0, gene_dim = 0;
+    int f_env = 0;               // env.extract_policy_features 的维数
+    long long ga_frame = 0;
     std::unique_ptr<lora_linear> enc1, enc2;   // encoder（只用 base）
     std::unique_ptr<lora_linear> readout;      // z → s
     // ── 分块 encoder（jepa.split_dim > 0 时启用）：前 split_dim 维 与 剩余维 各走各的 ──
@@ -73,6 +77,8 @@ private:
     // 纯推理零堆分配工作缓冲（init 时一次性分配）
     mutable std::vector<float> buf_eh, buf_zin, buf_znorm;
     mutable std::vector<float> buf_f1, buf_f2h, buf_f2, buf_f3h, buf_f3, buf_gh, buf_lora;
+    mutable std::vector<float> buf_zfeat;   // 给策略特征用的 latent z
+    std::vector<float> latent_scale;        // latent 逐维归一化 1/std（预训练后在 X_sa 上统计）
 
 
     struct transition { float_vec sa; float_vec next_s; };
@@ -116,14 +122,18 @@ public:
         dream_horizon   = cfg.get_i("ga_rl.dream_horizon", 48);
         mut_std         = cfg.get_f("ga_rl.mutation_std", 0.30f);
         rl_nudge_std    = cfg.get_f("ga_rl.rl_nudge_std", 0.06f);
+        ga_interval     = cfg.get_i("ga_rl.interval", 4);
+        potential_gamma = cfg.get_f("ga_rl.potential_gamma", 1.0f);
 
         s_dim = env.state_dim();
         a_dim = env.action_dim();
+        f_env = static_cast<int>(env.extract_policy_features(float_vec(s_dim, 0.0f), 0).size());
 
         // 分块 encoder 开关：split_dim>0 时，前 split_dim 维与剩余维各用一个 encoder
         split_dim = cfg.get_i("jepa.split_dim", 0);
         if (split_dim <= 0 || split_dim >= s_dim) split_dim = 0;   // 维数不够就自动关
         latent_a = (split_dim > 0) ? (latent_dim / 2) : latent_dim;
+        buf_zfeat.resize(latent_dim);
 
         // ---- encoder / readout ----
         if (split_dim > 0) {
@@ -208,13 +218,13 @@ public:
             if (lr_anneal_cfg) base_opt->lr = pretrain_lr * (1.0f - 0.9f * (float)ep / (float)pretrain_epochs);
             auto o = forward_jepa(X_sa, false);
             auto z_tgt = ema_encode(Y_next);                                       // target encoder，无梯度
-            auto l_lat  = mse_plain(o.z_pred, z_tgt);                              // 在 latent 里预测
-            auto s_id   = decode(o.z_enc);
-            auto l_read = read_w_cfg ? mse_weighted(o.s_hat, Y_next, read_w) : mse_plain(o.s_hat, Y_next);
-            auto l_id   = read_w_cfg ? mse_weighted(s_id, s_init, read_w) : mse_plain(s_id, s_init);
+            auto l_lat  = mse_plain(o.z_pred, z_tgt);                              // JEPA：只在 latent 里预测
+            // 重建只留 10% 权重（原来 l_read + l_id 是 100%）：不主导训练，只让 readout 跟 latent 别跑偏
+            auto l_probe = scale_tensor(add(mse_plain(o.s_hat, Y_next),
+                                            mse_plain(decode(o.z_enc), s_init)), 0.1f);
             auto l_gate = gate_tax_loss(o.gates, tax2, tax3);
             auto l_vic  = vicreg_loss(o.z_enc, vic_gamma, vic_var_w, vic_cov_w);
-            auto loss = add(add(l_lat, add(l_read, l_id)), add(l_gate, l_vic));
+            auto loss = add(add(l_lat, l_probe), add(l_gate, l_vic));
             base_opt->zero_grad();
             loss->backward();
             base_opt->step();
@@ -222,10 +232,28 @@ public:
         }
 
 
+        // 1b. latent 逐维归一化尺度（在预训练 batch 上统计），免得 |z| 几十的尺度把策略输入里的
+        //     env 特征（±1）整没
+        {
+            tensor::grad_enabled = false;
+            auto z_init = encode(s_init);
+            latent_scale.assign(latent_dim, 1.0f);
+            for (int d = 0; d < latent_dim; ++d) {
+                double m = 0.0;
+                for (int i = 0; i < z_init->rows; ++i) m += z_init->data.at(i * latent_dim + d);
+                m /= z_init->rows;
+                double v = 0.0;
+                for (int i = 0; i < z_init->rows; ++i) { double c = z_init->data.at(i * latent_dim + d) - m; v += c * c; }
+                v /= z_init->rows;
+                latent_scale[d] = 1.0f / (float)(std::sqrt(v) + 1e-3);
+            }
+        }
+
         // 2. 初始化策略基因种群
         population.resize(pop_size);
         for (int i = 0; i < pop_size; ++i) {
-            population.at(i).genes = env.sample_prior_genome(rng);
+            float_vec g0 = env.sample_prior_genome(rng);
+            population.at(i).genes = expand_genome(g0, rng);
             env.clamp_genome(population.at(i).genes);
         }
         gene_dim = static_cast<int>(population.at(0).genes.size());
@@ -253,6 +281,46 @@ public:
         auto zA = enc2->forward(act_relu(enc1->forward(sA, false)), false);
         auto zB = enc2b->forward(act_relu(enc1b->forward(sB, false)), false);
         return concat_cols(zA, zB);
+    }
+
+    // 纯 float 的 encoder（给策略特征用；与 predict_world_fast 里的 encode 一致）
+    void encode_fast(const float* s, float* out_z) const {
+        float* tmp = buf_lora.data();
+        if (split_dim <= 0) {
+            linear_fast(*enc1, s, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2, buf_eh.data(), out_z, false, tmp);
+        } else {
+            linear_fast(*enc1, s, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2, buf_eh.data(), out_z, false, tmp);
+            linear_fast(*enc1b, s + split_dim, buf_eh.data(), false, tmp);
+            for (int i = 0; i < enc_hidden; ++i) buf_eh[i] = std::max(0.0f, buf_eh[i]);
+            linear_fast(*enc2b, buf_eh.data(), out_z + latent_a, false, tmp);
+        }
+    }
+
+    // 策略特征 = env 特征 + JEPA latent z  （① 让策略脑真正吃上学到的表示）
+    float_vec policy_features(const float_vec& st, int step, const sandbox_env& env) const {
+        float_vec f = env.extract_policy_features(st, step);
+        encode_fast(st.data(), buf_zfeat.data());
+        for (int d = 0; d < latent_dim; ++d) f.push_back(buf_zfeat[d] * latent_scale[d]);
+        return f;
+    }
+
+    // 沙盒给的 genome 是旧布局 a*(f_env+1)+1；扩成
+    //   a*(f_env+latent_dim+1)+1 :  [env 权(f_env) | latent 权(latent_dim) | bias] × a + thrift
+    float_vec expand_genome(const float_vec& g_env, std::mt19937& rng) const {
+        const int ft = f_env + latent_dim;
+        float_vec g(sandbox_env::genome_size(a_dim, ft), 0.0f);
+        std::normal_distribution<float> nd(0.0f, 0.5f);
+        for (int a = 0; a < a_dim; ++a) {
+            for (int f = 0; f < f_env; ++f) g[a * (ft + 1) + f] = g_env.at(a * (f_env + 1) + f);
+            for (int f = 0; f < latent_dim; ++f) g[a * (ft + 1) + f_env + f] = nd(rng);
+            g[a * (ft + 1) + ft] = g_env.at(a * (f_env + 1) + f_env);
+        }
+        g.back() = g_env.back();
+        return g;
     }
 
     // ---- decoder/readout ----
@@ -414,15 +482,21 @@ public:
     // 梦境进化 + RL 精修，输出当前最优动作
     float_vec plan_action(const float_vec& cur_state, const sandbox_env& env) {
         tensor::grad_enabled = false;
+        // ④ 节流：每 ga_interval 帧才做一次 GA/RL 评估+繁衍，其余帧只用当前冠军
+        ga_frame++;
+        const bool evolve_now = ga_rl_enabled &&
+            (ga_interval <= 1 || (ga_frame % ga_interval) == 0);
 
         auto eval_ind = [&](dream_individual& ind) {
             float_vec st = cur_state;
             float total_rew = 0.0f;
+            const bool use_pot = env.uses_potential();
+            float prev_phi = use_pot ? env.potential(st) : 0.0f;
             ind.dream_states.clear();
             ind.dream_f3_wakes.clear();
 
             for (int h = 0; h < dream_horizon; ++h) {
-                float_vec feat = env.extract_policy_features(st, h);
+                float_vec feat = policy_features(st, h, env);
                 float_vec logits(a_dim, 0.0f);
                 int f_sz = static_cast<int>(feat.size());
                 for (int a = 0; a < a_dim; ++a) {
@@ -443,16 +517,28 @@ public:
                 ind.dream_f3_wakes.push_back(f3_wake);
 
                 auto [step_rew, dead] = env.evaluate_dream_step(st, act, h);
-                total_rew += step_rew - ind.genes.back() * f3_wake * 0.25f;
+                float rew = step_rew;
+                if (use_pot) {                       // ③ 势能差式奖励：r = γΦ(s') − Φ(s)
+                    float phi = env.potential(st);
+                    rew += potential_gamma * phi - prev_phi;
+                    prev_phi = phi;
+                }
+                total_rew += rew - ind.genes.back() * f3_wake * 0.25f;
                 if (dead) break;
             }
             ind.fitness = total_rew;
         };
 
-        if (!ga_rl_enabled) {
-            // GA/RL 关：不繁衍、不做 RL；但梦境照样刷新冠军这一条（梦境线保持活的）
+        if (!evolve_now) {
+            // GA/RL 关（或还在节流间隔里）：不繁衍、不做 RL；只刷新冠军那条梦境
+            if (!ga_rl_enabled) {
+                for (size_t i = 1; i < population.size(); ++i) {
+                    population.at(i).dream_states.clear();
+                    population.at(i).dream_f3_wakes.clear();
+                }
+            }
             eval_ind(population.at(0));
-            float_vec feat0 = env.extract_policy_features(cur_state, 0);
+            float_vec feat0 = policy_features(cur_state, 0, env);
             float_vec logits0(a_dim, 0.0f);
             int f_sz = static_cast<int>(feat0.size());
             for (int a = 0; a < a_dim; ++a) {
@@ -486,13 +572,14 @@ public:
             env.clamp_genome(population.at(i).genes);
         }
         for (int i = keep_end; i < pop_size; ++i) {
-            population.at(i).genes = env.sample_prior_genome(rng);
+            float_vec g0 = env.sample_prior_genome(rng);
+            population.at(i).genes = expand_genome(g0, rng);
             env.clamp_genome(population.at(i).genes);
         }
         generation++;
 
         // 返回冠军在真实当前状态下的决策
-        float_vec feat0 = env.extract_policy_features(cur_state, 0);
+        float_vec feat0 = policy_features(cur_state, 0, env);
         float_vec logits0(a_dim, 0.0f);
         int f_sz = static_cast<int>(feat0.size());
         for (int a = 0; a < a_dim; ++a) {
@@ -546,9 +633,8 @@ public:
                 auto o = forward_jepa(bx, true);
                 auto z_tgt = ema_encode(by);
                 auto l_lat  = mse_plain(o.z_pred, z_tgt);
-                auto l_read = scale_tensor(mse_plain(o.s_hat, by), 0.2f);   // 在线 readout 权重压小
                 auto l_gate = gate_tax_loss(o.gates, tax2, tax3);
-                auto bloss = add(add(l_lat, l_read), l_gate);
+                auto bloss = add(l_lat, l_gate);
                 lora_opt->zero_grad();
                 bloss->backward();
                 lora_opt->step();

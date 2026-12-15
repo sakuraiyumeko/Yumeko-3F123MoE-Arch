@@ -20,6 +20,10 @@
 //     genes[a * (F + 1) + F]    动作 a 的偏置
 //     genes.back()              f3_thrift —— 算力吝啬度（乘在 f3 唤醒度上扣分）
 //   sample_prior_genome() / clamp_genome() 由沙盒写，但必须遵守这个布局。
+//   （注意：taylor_agent 会在每个 action 的特征段后【追加 latent_dim 维 z 的权重】来让策略
+//     也能吃到 JEPA 的 latent——总长会扩成 a*(F+latent_dim+1)+1。沙盒仍按旧布局 a*(F+1)+1
+//     写 sample/clamp 即可：taylor_agent 会 expand；clamp_genome 需能接受更长的向量
+//     （flappy/dummy 已按长度自适应，grid/plane 本来就是通用循环）。）
 //
 // ── 调用时序（taylor_agent 每帧做的事）───────────────────────────────────────
 //   init(cfg, env):
@@ -67,6 +71,13 @@ struct sandbox_env {
     //     在这里用 state 里的坐标把那些位重新查一遍（当场查表，零幻觉）。
     //     默认什么都不做 —— 没有静态事实的沙盒（比如 flappy）不用管。
     virtual void refresh_static(float_vec& state) const {}
+
+    // 4c.（可选）势能式奖励：覆写 uses_potential() 返回 true 并提供 Φ(s)。
+    //     这时每步奖励 = γ·Φ(s') − Φ(s)（taylor_agent 在 dream 循环里算），
+    //     原地的净收益 ≈ 0 → 不会“蹲在目标旁边刷分”。
+    //     evaluate_dream_step() 在那时只需返回「时间成本 / 终局奖励」。
+    virtual bool uses_potential() const { return false; }
+    virtual float potential(const float_vec& state) const { return 0.0f; }
 
     // 5. 策略基因：先验采样 / 边界约束。布局见文件头。
     virtual float_vec sample_prior_genome(std::mt19937& rng) const = 0;

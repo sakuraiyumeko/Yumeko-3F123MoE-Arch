@@ -34,9 +34,10 @@
 | `taylor_agent.hpp` | 双脑：f1~f3 世界模型 + 在线 LoRA + 梦境 GA/RL |
 | `flappy_sandbox.hpp` | 沙盒 1 —— Flappy Bird |
 | `grid_sandbox.hpp` | 沙盒 2 —— f0 网格迷宫（上下文切片、写回、射线视觉） |
+| `plane_sandbox.hpp` | 沙盒 3 —— 连续 2D 平面（子步物理、势能差奖励） |
 | `dummy_sandbox.hpp` | 57 行参考沙盒 |
 | `braille_canvas.hpp` | Braille 2×4 亚像素画布 + ANSI 整帧编码 |
-| `flappy_ui.hpp` · `run_flappy.hpp` · `run_maze.hpp` | 沙盒的绘制与主循环 |
+| `flappy_ui.hpp` · `run_flappy.hpp` · `run_maze.hpp` · `run_plane.hpp` | 沙盒的绘制与主循环 |
 | `main.cpp` | 控制台初始化、沙盒菜单、Windows Terminal 自启动 |
 | `i18n.hpp` | 按 Windows 显示语言切中/英 |
 | `config.toml` | 超参数（代码里有默认值） |
@@ -47,6 +48,7 @@
 |---|---|---|---|
 | **Flappy Bird** | `[y, vy]` | 1（振翅） | f1/f2/f3 分工 + 重力突变下的在线 LoRA |
 | **Grid Maze** | `[x, y, 射线↑ → ↓ ←]` | 4（one-hot） | f0 地图数据库 · 上下文切片 · 写回 · 射线视觉（`V`） |
+| **Plane** | `[x, y, vx, vy]` | 2（`ax, ay` ∈ [−1,1]） | 连续控制 · 势能差奖励 · 到目标后目标重刷 |
 
 ## 快速开始
 
@@ -59,9 +61,11 @@ g++ -O2 -std=c++17 main.cpp -o main.exe   # 或者直接跑 build.bat
 - 双击 `main.exe` 时如果装了 **Windows Terminal** 会自动在 WT 里重启自己。
 - 界面语言跟随 Windows 显示语言（中 / 英）。
 
-菜单：`1` Flappy · `2` Grid Maze · `Q` 退出。沙盒里按 `Q` 回菜单。
+菜单：`1` Flappy · `2` Grid Maze · `3` Plane · `Q` 退出。沙盒里按 `Q` 回菜单。
 Flappy：`M` AI/手动 · `SPACE` 振翅 · `G` 重力 · `L` LoRA · `R` 重置。
 Maze：`V` 射线视觉 · `L` LoRA · `R` 重置。
+Plane：`L` LoRA · `E` GA/RL · `R` 重置。
+（所有沙盒里 `E` 开关 GA/RL，`L` 开关在线 LoRA）
 
 ## 写自己的沙盒
 

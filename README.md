@@ -34,9 +34,10 @@ Two separations hold the whole thing together:
 | `taylor_agent.hpp` | the dual brain: f1~f3 world model + online LoRA + dream GA/RL |
 | `flappy_sandbox.hpp` | sandbox 1 — Flappy Bird |
 | `grid_sandbox.hpp` | sandbox 2 — f0 grid maze (context slicing, write-back, ray vision) |
+| `plane_sandbox.hpp` | sandbox 3 — continuous 2D plane (sub-stepped physics, potential-difference reward) |
 | `dummy_sandbox.hpp` | 57-line reference sandbox |
 | `braille_canvas.hpp` | 2×4 sub-pixel Braille canvas + ANSI frame encoder |
-| `flappy_ui.hpp` · `run_flappy.hpp` · `run_maze.hpp` | sandbox loops and drawing |
+| `flappy_ui.hpp` · `run_flappy.hpp` · `run_maze.hpp` · `run_plane.hpp` | sandbox loops and drawing |
 | `main.cpp` | console init, sandbox menu, Windows Terminal relaunch |
 | `i18n.hpp` | zh / en switch following the Windows display language |
 | `config.toml` | hyper-parameters (code defaults exist) |
@@ -47,6 +48,7 @@ Two separations hold the whole thing together:
 |---|---|---|---|
 | **Flappy Bird** | `[y, vy]` | 1 (flap) | f1/f2/f3 split + online LoRA under gravity change |
 | **Grid Maze** | `[x, y, ray↑ → ↓ ←]` | 4 (one-hot) | f0 map DB · context slicing · write-back · ray vision (`V`) |
+| **Plane** | `[x, y, vx, vy]` | 2 (`ax, ay` ∈ [−1,1]) | continuous control · potential-difference reward · goal respawn |
 
 ## Quick start
 
@@ -59,9 +61,11 @@ g++ -O2 -std=c++17 main.cpp -o main.exe   # or just run build.bat
 - Double-clicking `main.exe` relaunches itself inside **Windows Terminal** when installed.
 - UI language follows the Windows display language (zh / en).
 
-Menu: `1` Flappy · `2` Grid Maze · `Q` quit. `Q` inside a sandbox returns to the menu.
+Menu: `1` Flappy · `2` Grid Maze · `3` Plane · `Q` quit. `Q` inside a sandbox returns to the menu.
 Flappy: `M` AI/manual · `SPACE` flap · `G` gravity · `L` LoRA · `R` reset.
 Maze: `V` ray vision · `L` LoRA · `R` reset.
+Plane: `L` LoRA · `E` GA/RL · `R` reset.
+(in every sandbox `E` toggles GA/RL, `L` toggles online LoRA)
 
 ## Write your own sandbox
 

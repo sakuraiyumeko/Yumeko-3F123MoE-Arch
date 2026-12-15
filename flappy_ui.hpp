@@ -33,18 +33,7 @@ inline void draw_flappy_world(braille_canvas& canvas, const flappy_sandbox& env,
     }
     int bx_px = static_cast<int>(env.bird_x), by_px = map_y(env.bird_y);
 
-    // 淘汰种群虚影
-    for (int i = 1; i < agent.pop_size; i += 2) {
-        int px = bx_px, py = by_px;
-        const auto& path = agent.population.at(i).dream_states;
-        for (size_t s = 0; s < path.size(); ++s) {
-            int nx = bx_px + static_cast<int>((s + 1) * env.pipe_speed);
-            int ny = map_y(path.at(s).at(0));
-            if (s % 2 == 0) canvas.draw_line(px, py, nx, ny, 4);
-            px = nx; py = ny;
-        }
-    }
-    // 冠军梦境轨迹
+    // 冠军梦境轨迹（其他基因的梦境不画）
     const auto& champ = agent.population.at(0);
     int cx_prev = bx_px, cy_prev = by_px;
     for (size_t s = 0; s < champ.dream_states.size(); ++s) {

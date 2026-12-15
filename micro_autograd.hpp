@@ -109,6 +109,13 @@ inline tensor_ptr make_tensor(int r, int c, bool rand_init = false, float scale 
     return std::make_shared<tensor>(r, c, rand_init, scale);
 }
 
+// 断开计算图：只拷数据、不挂 prev（梯度到此为止）——给 readout 探针用
+inline tensor_ptr detach(const tensor_ptr& A) {
+    auto out = make_tensor(A->rows, A->cols);
+    out->data = A->data;
+    return out;
+}
+
 inline tensor_ptr scale_tensor(const tensor_ptr& A, float s) {
     auto out = make_tensor(A->rows, A->cols);
     tensor *pA = A.get(), *pO = out.get();
@@ -395,7 +402,7 @@ inline tensor_ptr vicreg_loss(const tensor_ptr& z, float gamma, float var_w, flo
     }
 
     float var_term = 0.0f;
-    for (int j = 0; j < d; ++j) var_term += std::max(0.0f, gamma - sd[j]);
+    for (int j = 0; j < d; ++j) var_term += std::abs(gamma - sd[j]);   // 两侧：太小、太大都罚
     var_term /= (float)d;
 
     std::vector<float> C(d * d, 0.0f);
@@ -429,10 +436,9 @@ inline tensor_ptr vicreg_loss(const tensor_ptr& z, float gamma, float var_w, flo
     }
 
     for (int j = 0; j < d; ++j) {
-        if (sd[j] < gamma) {
-            float coef = -var_w / (float)d / ((float)n * sd[j]);
-            for (int i = 0; i < n; ++i) gX[i * d + j] += coef * X[i * d + j];
-        }
+        // |γ − sd| 的梯度：sd < γ → 负（往上推）；sd > γ → 正（往下压）
+        float coef = (sd[j] >= gamma ? 1.0f : -1.0f) * var_w / (float)d / ((float)n * sd[j]);
+        for (int i = 0; i < n; ++i) gX[i * d + j] += coef * X[i * d + j];
     }
 
     // 中心化：每列减去列均值（梯度也要投影掉）
