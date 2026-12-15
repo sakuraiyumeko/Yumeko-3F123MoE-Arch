@@ -1,0 +1,16 @@
+# build artifacts
+*.exe
+*.o
+*.obj
+*.out
+*.pdb
+*.ilk
+
+# IDE / editor
+.vs/
+.vscode/
+.idea/
+*.user
+x64/
+Debug/
+Release/

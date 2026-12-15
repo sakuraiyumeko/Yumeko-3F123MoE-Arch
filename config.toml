@@ -1,0 +1,30 @@
+# ============================================================================
+# Taylor-JEPA (f1~f3) + Online LoRA + GA + RL 统一配置文件
+# ============================================================================
+
+[jepa]
+f2_hidden = 12
+f3_hidden = 24
+gate_hidden = 16
+input_scale = 0.15
+pretrain_epochs = 550
+pretrain_lr = 0.02
+tax2 = 0.002
+tax3 = 0.015
+
+[lora]
+enabled = true
+rank = 2
+lr = 0.01
+weight_decay = 0.01
+err_threshold = 0.12
+replay_capacity = 64
+update_iters = 2
+
+[ga_rl]
+pop_size = 24
+elite_count = 4
+fresh_blood = 4
+dream_horizon = 32
+mutation_std = 0.12
+rl_nudge_std = 0.06
