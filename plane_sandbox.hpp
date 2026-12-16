@@ -91,12 +91,23 @@ struct plane_sandbox : public sandbox_env {
         return {std::clamp(logits.at(0), -1.0f, 1.0f), std::clamp(logits.at(1), -1.0f, 1.0f)};
     }
 
+    // 可微版动作（给行为梯度 dream 用）：tanh —— 平滑、饱和也不像 clamp 那样梯度直接为 0
+    tensor_ptr decode_action_tensor(const tensor_ptr& logits) const override {
+        return act_tanh(logits);
+    }
+
     // ---- 势能式奖励（③）：Φ(s) = 距离势阱，每步由 taylor_agent 算 γΦ(s') − Φ(s) ----
     bool uses_potential() const override { return true; }
     float potential(const float_vec& st) const override {
         float d = dist_to_goal(st.at(0), st.at(1));
         float u = (d / REW_K) * (d / REW_K);
         return REW_A / (1.0f + u) + REW_B * (std::pow(1.0f + u, 0.25f) - 1.0f) + REW_D;
+    }
+
+    // 给行为梯度训练用的目标状态（x,y=goal；速度当 0）
+    bool goal_state(float_vec& out) const override {
+        out = {gx, gy, 0.0f, 0.0f};
+        return true;
     }
 
     std::pair<float, bool> evaluate_dream_step(const float_vec& ns, const float_vec&, int step) const override {

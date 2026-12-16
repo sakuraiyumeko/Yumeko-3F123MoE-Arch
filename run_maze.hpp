@@ -48,12 +48,11 @@ inline void draw_maze_world(braille_canvas& canvas, const grid_sandbox& env, con
         }
 
     // 冠军的梦境轨迹
-    const auto& champ = agent.population.at(0);
-    for (size_t s = 0; s < champ.dream_states.size(); ++s) {
-        int dx = (int)std::lround(champ.dream_states.at(s).at(0));
-        int dy = (int)std::lround(champ.dream_states.at(s).at(1));
+    for (size_t s = 0; s < agent.dream_states.size(); ++s) {
+        int dx = (int)std::lround(agent.dream_states.at(s).at(0));
+        int dy = (int)std::lround(agent.dream_states.at(s).at(1));
         if (dx < 0 || dx >= S::W || dy < 0 || dy >= S::H) continue;
-        uint8_t col = (champ.dream_f3_wakes.at(s) > 0.5f) ? 3 : 2;
+        uint8_t col = (agent.dream_f3_wakes.at(s) > 0.5f) ? 3 : 2;
         canvas.draw_circle(cx_(dx), cy_(dy), 1, col, true);
     }
 
@@ -74,9 +73,9 @@ inline std::string maze_hud_line(int cy, const grid_sandbox& env, const taylor_a
                             env.ray_vision ? T("\033[1;32m射线追踪 ON \033[0m", "\033[1;32mray-cast ON \033[0m")
                                            : T("\033[1;33m仅邻格  OFF\033[0m", "\033[1;33madjacent OFF\033[0m")); return info; }
     if (cy == 6) { snprintf(info, sizeof(info), T("通关: %d 次   最快: %d 步", "wins: %d   best: %d steps"), env.wins, env.best_steps); return info; }
-    if (cy == 8) return T("\033[1;37m=== 梦境进化 (GA + RL) ===\033[0m", "\033[1;37m=== dream evolution (GA + RL) ===\033[0m");
-    if (cy == 9) { snprintf(info, sizeof(info), T("代数: %d   种群: %d", "generation: %d   pop: %d"), agent.generation, agent.pop_size); return info; }
-    if (cy == 10) { snprintf(info, sizeof(info), T("冠军适应度: %+6.1f", "champion fitness: %+6.1f"), agent.population.at(0).fitness); return info; }
+    if (cy == 8) return T("\033[1;37m=== 行为 f1-f2-f3 (actor) ===\033[0m", "\033[1;37m=== behavior f1-f2-f3 (actor) ===\033[0m");
+    if (cy == 9) { snprintf(info, sizeof(info), T("actor 更新: %d", "actor updates: %d"), agent.actor_updates); return info; }
+    if (cy == 10) { snprintf(info, sizeof(info), T("梦境 loss: %+.3f", "dream loss: %+.3f"), agent.last_dream_loss); return info; }
     if (cy == 12) return T("\033[1;37m=== JEPA (f1~f3) + 在线 LoRA ===\033[0m", "\033[1;37m=== JEPA (f1~f3) + online LoRA ===\033[0m");
     if (cy == 13) { snprintf(info, sizeof(info), T("\033[32mf2 [有界受力]\033[0m %s %3.0f%%", "\033[32mf2 [bounded forces]\033[0m %s %3.0f%%"),
                              make_bar(agent.last_f2_wake).c_str(), agent.last_f2_wake * 100); return info; }
@@ -86,7 +85,7 @@ inline std::string maze_hud_line(int cy, const grid_sandbox& env, const taylor_a
                              agent.lora_enabled ? T("\033[1;32m开启\033[0m", "\033[1;32mon\033[0m")
                                                 : T("\033[1;31m关闭\033[0m", "\033[1;31moff\033[0m"), agent.lora_updates); return info; }
     if (cy == 18) return T("\033[1;37m=== 交互按键 ===\033[0m", "\033[1;37m=== keys ===\033[0m");
-    if (cy == 19) return T(" [V] 射线    [L] LoRA    [E] GA/RL", " [V] ray    [L] LoRA    [E] GA/RL");
+    if (cy == 19) return T(" [V] 射线    [L] LoRA", " [V] ray    [L] LoRA");
     if (cy == 20) return T(" [R] 重置 (清空 f0 重新探索)", " [R] reset (clear f0, re-explore)");
     if (cy == 21) return T(" [Q] 返回菜单", " [Q] back to menu");
     return "";
@@ -112,7 +111,6 @@ inline void run_maze(const toml_config& cfg) {
             char ch = static_cast<char>(std::toupper(_getch()));
             if (ch == 'Q') return;
             else if (ch == 'L') agent.lora_enabled = !agent.lora_enabled;
-            else if (ch == 'E') agent.ga_rl_enabled = !agent.ga_rl_enabled;
             else if (ch == 'V') env.ray_vision = !env.ray_vision;
             else if (ch == 'R') { agent.reset_adaptation(); env.reset(); }
         }

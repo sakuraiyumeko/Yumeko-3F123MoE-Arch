@@ -3,7 +3,7 @@
 [English](README.md) · **中文**
 
 > 零依赖的 C++17 认知沙盒：一个按泰勒阶数分工的世界模型（`f0`–`f3`）、在线 LoRA、
-> 梦境内演化的 GA/RL 策略脑 —— 全部实时渲染在 Braille 亚像素终端里。
+> 梦境内用梯度训练出来的 f1–f3 策略 actor —— 全部实时渲染在 Braille 亚像素终端里。
 
 ## 核心思想
 
@@ -13,7 +13,7 @@
   `f1`–`f3` 是按泰勒阶数分的参数专家：`f1` 线性惯性 · `f2` 有界受力（`tanh`）·
   `f3` 突变/奇点（`relu`，由门控收税）。
 - **客观 vs 主观** —— *世界模型*（f1~f3 + 在线 LoRA）学「世界怎么动」；
-  *策略脑*（梦境里的 GA + RL）学「我该怎么办」。两套参数完全不相交。
+  *策略 actor*（自己一套 f1–f3）通过在世界模型的梦里反传 goal loss 学「我该怎么办」。两套参数完全不相交。
 
 ## 架构矩阵
 
@@ -30,8 +30,9 @@
 | 文件 | 角色 |
 |---|---|
 | `micro_autograd.hpp` | 动态 DAG 自动微分：`grad_enabled` 推理开关、Adam、自带 TOML |
-| `sandbox_env.hpp` | **契约** — 7 个虚函数 + 基因布局 + 调用时序 |
-| `taylor_agent.hpp` | 双脑：f1~f3 世界模型 + 在线 LoRA + 梦境 GA/RL |
+| `sandbox_env.hpp` | **契约** — 7 个虚函数 + 调用时序（+ 退役的基因布局） |
+| `taylor_agent.hpp` | 双脑：f1~f3 世界模型 + 在线 LoRA + f1~f3 策略 actor（梦里梯度） |
+| `ga_rl.hpp` | 退役的 GA/RL 模块（留档，不调用） |
 | `flappy_sandbox.hpp` | 沙盒 1 —— Flappy Bird |
 | `grid_sandbox.hpp` | 沙盒 2 —— f0 网格迷宫（上下文切片、写回、射线视觉） |
 | `plane_sandbox.hpp` | 沙盒 3 —— 连续 2D 平面（子步物理、势能差奖励） |
@@ -64,8 +65,8 @@ g++ -O2 -std=c++17 main.cpp -o main.exe   # 或者直接跑 build.bat
 菜单：`1` Flappy · `2` Grid Maze · `3` Plane · `Q` 退出。沙盒里按 `Q` 回菜单。
 Flappy：`M` AI/手动 · `SPACE` 振翅 · `G` 重力 · `L` LoRA · `R` 重置。
 Maze：`V` 射线视觉 · `L` LoRA · `R` 重置。
-Plane：`L` LoRA · `E` GA/RL · `R` 重置。
-（所有沙盒里 `E` 开关 GA/RL，`L` 开关在线 LoRA）
+Plane：`L` LoRA · `R` 重置。
+（所有沙盒里 `L` 开关在线 LoRA）
 
 ## 写自己的沙盒
 

@@ -14,30 +14,28 @@
 //   a = action_dim()                         动作向量长度
 //   F = extract_policy_features(...).size()  特征维数（由沙盒自己定）
 //
-// ── 策略基因布局（taylor_agent 严格按这个下标读你的 genes）──────────────────
-//   基因总长度  genome_size(a, F) = a * (F + 1) + 1
-//     genes[a * (F + 1) + f]    动作 a 对特征 f 的权重      (0 <= f < F)
+// ── （退役）策略基因布局 ──────────────────────────────────────────────────
+//   旧方案（GA/RL 直接驱动行为）用 genes 做策略，已从核心剥离（见 ga_rl.hpp）。
+//   下面的 genome 接口保留着（不再被核心调用）；新方案的行为域是 f1-f2-f3 actor。
+//   genome_size(a, F) = a * (F + 1) + 1 :
+//     genes[a * (F + 1) + f]    动作 a 对特征 f 的权重
 //     genes[a * (F + 1) + F]    动作 a 的偏置
-//     genes.back()              f3_thrift —— 算力吝啬度（乘在 f3 唤醒度上扣分）
-//   sample_prior_genome() / clamp_genome() 由沙盒写，但必须遵守这个布局。
-//   （注意：taylor_agent 会在每个 action 的特征段后【追加 latent_dim 维 z 的权重】来让策略
-//     也能吃到 JEPA 的 latent——总长会扩成 a*(F+latent_dim+1)+1。沙盒仍按旧布局 a*(F+1)+1
-//     写 sample/clamp 即可：taylor_agent 会 expand；clamp_genome 需能接受更长的向量
-//     （flappy/dummy 已按长度自适应，grid/plane 本来就是通用循环）。）
+//     genes.back()              f3_thrift —— 算力吝啬度
+//   sample_prior_genome() / clamp_genome() 仍由沙盒实现（留着）。
 //
 // ── 调用时序（taylor_agent 每帧做的事）───────────────────────────────────────
 //   init(cfg, env):
-//       generate_pretrain_data(n, X, Y)  → 预训练 f1~f3 世界模型
-//       sample_prior_genome() × pop_size → 初始策略种群
+//       generate_pretrain_data(n, X, Y)  → 预训练 f1~f3 世界模型（latent JEPA）
 //
 //   plan_action(state):
-//       for 每个基因 × for h ∈ [0, dream_horizon):
-//           feat   = extract_policy_features(state, h)
-//           logits = 线性策略(该基因, feat)
-//           act    = decode_action(logits)
-//           next   = 世界模型(state, act)          ← 纯脑补，不问你
-//           (rew, dead) = evaluate_dream_step(next, act, h)
-//       然后 GA 繁衍 + 冠军 RL 微调，返回冠军对当前真实 state 的动作
+//       （旧方案 GA/RL 已从核心剥离，见 ga_rl.hpp；现在是【行为 f1-f2-f3 actor】）
+//       for h ∈ [0, dream_horizon):
+//           feat   = extract_policy_features(state, h) ⊕ latent z
+//           logits = actor_f123(feat)              ← f1线性 + gate·f2(tanh) + gate·f3(relu)
+//           act    = decode_action_tensor(logits)  ← 可微（默认 clamp ±1）
+//           state  = 世界模型(state, act)            ← 可微 rollout（BPTT）
+//       loss = MSE(终态, goal_state) → 只更新 actor 的梯度（世界模型冻结，只被写 grad、用完清）
+//       实际动作 = decode_action(h=0 的 logits)   ← 走沙盒自己的规矩（离散 / one-hot 等）
 //
 //   observe_and_adapt(): 只拿真实转移做 LoRA 微调，不调用沙盒。
 // ============================================================================
@@ -59,6 +57,16 @@ struct sandbox_env {
 
     // 3. 动作解码：a 维 logits → a 维动作。
     virtual float_vec decode_action(const float_vec& policy_logits) const = 0;
+
+    // 3b.（可选）可微版 decode_action —— 给「行为 f123 的梯度训练」用。
+    //     默认：把 logits 逐元素 clamp 到 [-1,1]（和 plane 的 decode_action 一致）。
+    virtual tensor_ptr decode_action_tensor(const tensor_ptr& logits) const {
+        return clamp_tensor(logits, -1.0f, 1.0f);
+    }
+
+    // 4d.（可选）给行为梯度训练用的「目标状态」：填满 out（长度 = state_dim），返回 true。
+    //     返回 false（默认）= 该沙盒不支持梯度训练 / 无目标。
+    virtual bool goal_state(float_vec& out) const { return false; }
 
     // 4. 梦境单步评价：给定刚推演出的 next_state 和这一步的 action，
     //    返回 {本步奖励, 是否终止}。终止 = 这个基因的梦到此为止。

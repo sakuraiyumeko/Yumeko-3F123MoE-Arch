@@ -14,13 +14,6 @@
 //     readout   : z'     → ŝ        (投影回原始状态, 给沙盒 / reward 用)
 //     VICReg    : variance hinge + off-diagonal covariance, 防 latent 塌缩
 // ============================================================================
-struct dream_individual {
-    float_vec genes; // 最后1个基因固定为 f3_thrift (算力吝啬度)；布局见 sandbox_env.hpp
-    float fitness = -1e9f;
-    std::vector<float_vec> dream_states;
-    float_vec dream_f3_wakes;
-};
-
 class taylor_agent {
 public:
     // ---- 世界模型 ----
@@ -34,30 +27,32 @@ public:
     int pretrain_epochs = 12000;
 
     bool lora_enabled = true;
-    bool ga_rl_enabled = true;   // E 键开关：关掉就只用当前冠军基因，不跑梦境评估/繁衍
     int lora_rank = 2, replay_cap = 64, lora_iters = 2;
     float lora_lr = 0.01f, lora_wd = 0.01f, lora_thresh = 0.12f;
 
-    int pop_size = 24, elite_count = 4, fresh_blood = 4, dream_horizon = 48;
-    float mut_std = 0.30f, rl_nudge_std = 0.06f;
-    int ga_interval = 4;         // 每 N 帧才跑一次 GA/RL（其余帧只用冠军）
-    float potential_gamma = 1.0f; // 势能差奖励的 γ
+    int dream_horizon = 6;       // 行为 f123 的梯度 dream 步数（BPTT horizon）
+
+    // ---- 行为域 f1-f2-f3 (actor) ----
+    int a_hidden = 16, a_gate_hidden = 12;
+    float actor_lr = 0.01f;
 
     // 运行时状态监控 (供 UI/示波器读取)
-    int generation = 1;
+    int actor_updates = 0;
+    float last_dream_loss = 0.0f;
     int lora_updates = 0;
     bool lora_adapting_now = false;
     float last_f2_wake = 0.0f;
     float last_f3_wake = 0.0f;
     float last_pred_err = 0.0f;
-    std::vector<dream_individual> population;
+    // 当前这一帧 行为 f123 的 dream 轨迹（给显示用）
+    std::vector<float_vec> dream_states;
+    float_vec dream_f3_wakes;
 
     struct jepa_out { tensor_ptr z_pred, s_hat, gates, z_enc; };
 
 private:
-    int s_dim = 0, a_dim = 0, gene_dim = 0;
+    int s_dim = 0, a_dim = 0;
     int f_env = 0;               // env.extract_policy_features 的维数
-    long long ga_frame = 0;
     std::unique_ptr<lora_linear> enc1, enc2;   // encoder（只用 base）
     std::unique_ptr<lora_linear> readout;      // z → s
     // ── 分块 encoder（jepa.split_dim > 0 时启用）：前 split_dim 维 与 剩余维 各走各的 ──
@@ -70,6 +65,13 @@ private:
 
     std::unique_ptr<adam_opt> base_opt;
     std::unique_ptr<adam_opt> lora_opt;
+
+    // ---- 行为 f1-f2-f3 (actor) ----
+    std::unique_ptr<lora_linear> pa_f1;
+    std::unique_ptr<lora_linear> pa_f2_1, pa_f2_2;
+    std::unique_ptr<lora_linear> pa_f3_1, pa_f3_2;
+    std::unique_ptr<lora_linear> pa_g1, pa_g2;
+    std::unique_ptr<adam_opt> actor_opt;
 
     // EMA target encoder 的影子权重（普通 float，不进计算图）
     std::vector<float> ema_w1, ema_b1, ema_w2, ema_b2;
@@ -116,14 +118,10 @@ public:
         lora_iters      = cfg.get_i("lora.update_iters", 2);
         gate_lora       = cfg.get_b("lora.gate_lora", false);
 
-        pop_size        = cfg.get_i("ga_rl.pop_size", 24);
-        elite_count     = cfg.get_i("ga_rl.elite_count", 4);
-        fresh_blood     = cfg.get_i("ga_rl.fresh_blood", 4);
-        dream_horizon   = cfg.get_i("ga_rl.dream_horizon", 48);
-        mut_std         = cfg.get_f("ga_rl.mutation_std", 0.30f);
-        rl_nudge_std    = cfg.get_f("ga_rl.rl_nudge_std", 0.06f);
-        ga_interval     = cfg.get_i("ga_rl.interval", 4);
-        potential_gamma = cfg.get_f("ga_rl.potential_gamma", 1.0f);
+        a_hidden        = cfg.get_i("actor.hidden", 16);
+        a_gate_hidden   = cfg.get_i("actor.gate_hidden", 12);
+        actor_lr        = cfg.get_f("actor.lr", 0.01f);
+        dream_horizon   = cfg.get_i("actor.horizon", 6);
 
         s_dim = env.state_dim();
         a_dim = env.action_dim();
@@ -249,14 +247,24 @@ public:
             }
         }
 
-        // 2. 初始化策略基因种群
-        population.resize(pop_size);
-        for (int i = 0; i < pop_size; ++i) {
-            float_vec g0 = env.sample_prior_genome(rng);
-            population.at(i).genes = expand_genome(g0, rng);
-            env.clamp_genome(population.at(i).genes);
+        // 2. 行为 f1-f2-f3 (actor)：输入 = env 特征 + latent z（F = f_env + latent_dim）
+        {
+            const int F = f_env + latent_dim;
+            pa_f1   = std::make_unique<lora_linear>(F, a_dim, 1);
+            pa_f2_1 = std::make_unique<lora_linear>(F, a_hidden, 1);
+            pa_f2_2 = std::make_unique<lora_linear>(a_hidden, a_dim, 1);
+            pa_f3_1 = std::make_unique<lora_linear>(F, a_hidden, 1);
+            pa_f3_2 = std::make_unique<lora_linear>(a_hidden, a_dim, 1);
+            pa_g1   = std::make_unique<lora_linear>(F, a_gate_hidden, 1);
+            pa_g2   = std::make_unique<lora_linear>(a_gate_hidden, 2, 1);
+
+            tensor_list actor_p;
+            pa_f1->collect_base(actor_p);
+            pa_f2_1->collect_base(actor_p); pa_f2_2->collect_base(actor_p);
+            pa_f3_1->collect_base(actor_p); pa_f3_2->collect_base(actor_p);
+            pa_g1->collect_base(actor_p); pa_g2->collect_base(actor_p);
+            actor_opt = std::make_unique<adam_opt>(actor_p, actor_lr);
         }
-        gene_dim = static_cast<int>(population.at(0).genes.size());
 
         // 3. 一次性预分配零开销推理缓冲
         buf_eh.resize(enc_hidden);
@@ -306,21 +314,6 @@ public:
         encode_fast(st.data(), buf_zfeat.data());
         for (int d = 0; d < latent_dim; ++d) f.push_back(buf_zfeat[d] * latent_scale[d]);
         return f;
-    }
-
-    // 沙盒给的 genome 是旧布局 a*(f_env+1)+1；扩成
-    //   a*(f_env+latent_dim+1)+1 :  [env 权(f_env) | latent 权(latent_dim) | bias] × a + thrift
-    float_vec expand_genome(const float_vec& g_env, std::mt19937& rng) const {
-        const int ft = f_env + latent_dim;
-        float_vec g(sandbox_env::genome_size(a_dim, ft), 0.0f);
-        std::normal_distribution<float> nd(0.0f, 0.5f);
-        for (int a = 0; a < a_dim; ++a) {
-            for (int f = 0; f < f_env; ++f) g[a * (ft + 1) + f] = g_env.at(a * (f_env + 1) + f);
-            for (int f = 0; f < latent_dim; ++f) g[a * (ft + 1) + f_env + f] = nd(rng);
-            g[a * (ft + 1) + ft] = g_env.at(a * (f_env + 1) + f_env);
-        }
-        g.back() = g_env.back();
-        return g;
     }
 
     // ---- decoder/readout ----
@@ -479,116 +472,78 @@ public:
         return {o.s_hat, o.gates};
     }
 
-    // 梦境进化 + RL 精修，输出当前最优动作
+    // ========================================================================
+    // 行为域：f1-f2-f3 actor  +  穿过世界模型的梯度 dream (BPTT)
+    // ========================================================================
+    struct actor_out { tensor_ptr logits, gates; };
+
+    actor_out forward_actor(const tensor_ptr& feat) {
+        auto o1 = pa_f1->forward(feat, false);
+        auto o2 = act_tanh(pa_f2_2->forward(act_tanh(pa_f2_1->forward(feat, false)), false));
+        auto o3 = pa_f3_2->forward(act_relu(pa_f3_1->forward(feat, false)), false);
+        auto gates = act_sigmoid(pa_g2->forward(act_relu(pa_g1->forward(feat, false)), false));
+        auto logits = add(o1, add(gate_mul(gates, 0, o2), gate_mul(gates, 1, o3)));
+        return {logits, gates};
+    }
+
+    // state 张量 → 特征：env 特征（detach 常数） + latent z（连图，latent_scale 归一化）
+    tensor_ptr feat_from_state(const tensor_ptr& st, int h, const sandbox_env& env) {
+        float_vec sv(st->data.begin(), st->data.end());
+        auto ef = make_tensor(1, f_env);
+        ef->data = env.extract_policy_features(sv, h);
+        auto zf = scale_cols(encode(st), latent_scale);
+        return concat_cols(ef, zf);
+    }
+
+    // 每帧：行为 f123 在梦里 rollout dream_horizon 步（可微），
+    //   loss = MSE(终态, goal_state) → 只更新 actor 参数（世界模型冻结）
     float_vec plan_action(const float_vec& cur_state, const sandbox_env& env) {
+        tensor::grad_enabled = true;
+
+        auto st = make_tensor(1, s_dim);
+        st->data = cur_state;
+
+        dream_states.clear();
+        dream_f3_wakes.clear();
+
+        tensor_ptr logits0;
+        for (int h = 0; h < dream_horizon; ++h) {
+            auto feat = feat_from_state(st, h, env);
+            auto ao = forward_actor(feat);
+            if (h == 0) logits0 = ao.logits;
+
+            auto act = env.decode_action_tensor(ao.logits);      // 可微动作
+            auto x_sa = concat_cols(st, act);
+            auto wm = forward_jepa(x_sa, lora_enabled);           // 世界模型前向（可导）
+            st = wm.s_hat;
+
+            float_vec stv(st->data.begin(), st->data.end());
+            dream_states.push_back(stv);
+            dream_f3_wakes.push_back(wm.gates->data.at(1));
+
+            // 守卫：到目标 / 出界 / 判死 就停止 dream（否则世界模型在场外外推会指数爆炸）
+            float_vec actv(act->data.begin(), act->data.end());
+            if (env.evaluate_dream_step(stv, actv, h).second) break;
+        }
+
+        float_vec goal;
+        if (env.goal_state(goal)) {
+            auto g = make_tensor(1, s_dim);
+            g->data = goal;
+            auto loss = mse_plain(st, g);       // 终态与 goal 的 MSE
+            actor_opt->zero_grad();
+            loss->backward();
+            actor_opt->step();
+            base_opt->zero_grad();   // 世界模型只被写梯度、不更新：用完清掉
+            lora_opt->zero_grad();
+            last_dream_loss = loss->data.at(0);
+            actor_updates++;
+        }
+
         tensor::grad_enabled = false;
-        // ④ 节流：每 ga_interval 帧才做一次 GA/RL 评估+繁衍，其余帧只用当前冠军
-        ga_frame++;
-        const bool evolve_now = ga_rl_enabled &&
-            (ga_interval <= 1 || (ga_frame % ga_interval) == 0);
-
-        auto eval_ind = [&](dream_individual& ind) {
-            float_vec st = cur_state;
-            float total_rew = 0.0f;
-            const bool use_pot = env.uses_potential();
-            float prev_phi = use_pot ? env.potential(st) : 0.0f;
-            ind.dream_states.clear();
-            ind.dream_f3_wakes.clear();
-
-            for (int h = 0; h < dream_horizon; ++h) {
-                float_vec feat = policy_features(st, h, env);
-                float_vec logits(a_dim, 0.0f);
-                int f_sz = static_cast<int>(feat.size());
-                for (int a = 0; a < a_dim; ++a) {
-                    float sum = 0.0f;
-                    for (int f = 0; f < f_sz; ++f) sum += ind.genes.at(a * (f_sz + 1) + f) * feat.at(f);
-                    sum += ind.genes.at(a * (f_sz + 1) + f_sz);
-                    logits.at(a) = sum;
-                }
-                float_vec act = env.decode_action(logits);
-
-                float gt[2];
-                predict_world_fast(st.data(), act.data(), st.data(), gt, lora_enabled);
-
-                env.refresh_static(st);   // 静态事实（f0 切片）当场重查
-                float f3_wake = gt[1];
-
-                ind.dream_states.push_back(st);
-                ind.dream_f3_wakes.push_back(f3_wake);
-
-                auto [step_rew, dead] = env.evaluate_dream_step(st, act, h);
-                float rew = step_rew;
-                if (use_pot) {                       // ③ 势能差式奖励：r = γΦ(s') − Φ(s)
-                    float phi = env.potential(st);
-                    rew += potential_gamma * phi - prev_phi;
-                    prev_phi = phi;
-                }
-                total_rew += rew - ind.genes.back() * f3_wake * 0.25f;
-                if (dead) break;
-            }
-            ind.fitness = total_rew;
-        };
-
-        if (!evolve_now) {
-            // GA/RL 关（或还在节流间隔里）：不繁衍、不做 RL；只刷新冠军那条梦境
-            if (!ga_rl_enabled) {
-                for (size_t i = 1; i < population.size(); ++i) {
-                    population.at(i).dream_states.clear();
-                    population.at(i).dream_f3_wakes.clear();
-                }
-            }
-            eval_ind(population.at(0));
-            float_vec feat0 = policy_features(cur_state, 0, env);
-            float_vec logits0(a_dim, 0.0f);
-            int f_sz = static_cast<int>(feat0.size());
-            for (int a = 0; a < a_dim; ++a) {
-                float sum = 0.0f;
-                for (int f = 0; f < f_sz; ++f) sum += population.at(0).genes.at(a * (f_sz + 1) + f) * feat0.at(f);
-                sum += population.at(0).genes.at(a * (f_sz + 1) + f_sz);
-                logits0.at(a) = sum;
-            }
-            return env.decode_action(logits0);
-        }
-
-        for (auto& ind : population) eval_ind(ind);
-        std::sort(population.begin(), population.end(), [](const auto& a, const auto& b) { return a.fitness > b.fitness; });
-
-        // 拉马克 RL 数值梯度微调冠军
-        dream_individual cand = population.at(0);
-        std::normal_distribution<float> nudge(0.0f, rl_nudge_std);
-        for (int k = 0; k < gene_dim; ++k) cand.genes.at(k) += nudge(rng);
-        env.clamp_genome(cand.genes);
-        eval_ind(cand);
-        if (cand.fitness > population.at(0).fitness) population.at(0) = cand;
-
-        // 遗传算法繁衍下一代
-        std::uniform_int_distribution<int> pick_elite(0, std::max(0, elite_count - 1));
-        std::normal_distribution<float> mut(0.0f, mut_std);
-        int keep_end = std::max(elite_count, pop_size - fresh_blood);
-        for (int i = elite_count; i < keep_end; ++i) {
-            int p1 = pick_elite(rng), p2 = pick_elite(rng);
-            for (int k = 0; k < gene_dim; ++k)
-                population.at(i).genes.at(k) = ((k % 2 == 0) ? population.at(p1).genes.at(k) : population.at(p2).genes.at(k)) + mut(rng);
-            env.clamp_genome(population.at(i).genes);
-        }
-        for (int i = keep_end; i < pop_size; ++i) {
-            float_vec g0 = env.sample_prior_genome(rng);
-            population.at(i).genes = expand_genome(g0, rng);
-            env.clamp_genome(population.at(i).genes);
-        }
-        generation++;
-
-        // 返回冠军在真实当前状态下的决策
-        float_vec feat0 = policy_features(cur_state, 0, env);
-        float_vec logits0(a_dim, 0.0f);
-        int f_sz = static_cast<int>(feat0.size());
-        for (int a = 0; a < a_dim; ++a) {
-            float sum = 0.0f;
-            for (int f = 0; f < f_sz; ++f) sum += population.at(0).genes.at(a * (f_sz + 1) + f) * feat0.at(f);
-            sum += population.at(0).genes.at(a * (f_sz + 1) + f_sz);
-            logits0.at(a) = sum;
-        }
-        return env.decode_action(logits0);
+        float_vec lg(a_dim);
+        for (int i = 0; i < a_dim; ++i) lg[i] = logits0->data.at(i);
+        return env.decode_action(lg);
     }
 
     // 观测真实世界转移并执行惊讶度驱动的在线 LoRA 微调
@@ -651,6 +606,5 @@ public:
         lora_opt->reset_state();
         replay_buf.clear();
         lora_updates = 0;
-        generation = 1;
     }
 };

@@ -1,5 +1,6 @@
 # ============================================================================
-# Taylor-JEPA (f1~f3) + Online LoRA + GA + RL 统一配置文件
+# Taylor-JEPA (f1~f3) + Online LoRA + Behavior f123 (actor)
+#   （GA/RL 策略脑已从核心剥离 -> ga_rl.hpp，这里不再有 [ga_rl] 段）
 # ============================================================================
 
 [jepa]
@@ -33,15 +34,12 @@ replay_capacity = 64
 update_iters = 2
 gate_lora = false
 
-[ga_rl]
-pop_size = 24
-elite_count = 4
-fresh_blood = 4
-dream_horizon = 48
-mutation_std = 0.30
-rl_nudge_std = 0.06
-interval = 4
-potential_gamma = 1.0
+# ── 行为域 f1-f2-f3 (actor)：梯度 dream ──
+[actor]
+hidden = 16
+gate_hidden = 12
+lr = 0.01
+horizon = 6
 
 [maze]
 # 射线视觉：true = 沿四个方向看出去的距离；false = 只看相邻格是否阻塞

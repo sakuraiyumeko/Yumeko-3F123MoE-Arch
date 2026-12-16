@@ -3,7 +3,7 @@
 **English** · [中文](README.zh-CN.md)
 
 > A zero-dependency C++17 cognitive playground: a Taylor-ordered world model (`f0`–`f3`),
-> online LoRA, and a dream-evolved GA/RL policy brain — rendered live in a Braille sub-pixel terminal.
+> online LoRA, and an f1–f3 policy actor trained by gradients through dreams — rendered live in a Braille sub-pixel terminal.
 
 ## The idea
 
@@ -13,7 +13,8 @@ Two separations hold the whole thing together:
   `f1`–`f3` are parametric experts ordered by Taylor order: `f1` linear inertia · `f2` bounded forces
   (`tanh`) · `f3` jerk / singularity (`relu`, gate-taxed).
 - **objective vs subjective** — the *world model* (f1~f3 + online LoRA) learns how the world moves;
-  the *policy brain* (in-dream GA + RL) learns what to do about it. The two parameter sets never overlap.
+  the *policy actor* (its own f1–f3 stack) learns what to do about it by backpropagating a goal loss
+  through the learned dream. The two parameter sets never overlap.
 
 ## Architecture matrix
 
@@ -30,8 +31,9 @@ Two separations hold the whole thing together:
 | file | role |
 |---|---|
 | `micro_autograd.hpp` | tiny dynamic-DAG autograd: `grad_enabled` inference switch, Adam, built-in TOML |
-| `sandbox_env.hpp` | **the contract** — 7 virtuals + gene layout + call sequence |
-| `taylor_agent.hpp` | the dual brain: f1~f3 world model + online LoRA + dream GA/RL |
+| `sandbox_env.hpp` | **the contract** — 7 virtuals + call sequence (+ legacy gene layout) |
+| `taylor_agent.hpp` | the dual brain: f1~f3 world model + online LoRA + f1~f3 policy actor (gradient through dream) |
+| `ga_rl.hpp` | retired GA/RL module (kept for reference, not called) |
 | `flappy_sandbox.hpp` | sandbox 1 — Flappy Bird |
 | `grid_sandbox.hpp` | sandbox 2 — f0 grid maze (context slicing, write-back, ray vision) |
 | `plane_sandbox.hpp` | sandbox 3 — continuous 2D plane (sub-stepped physics, potential-difference reward) |
@@ -64,8 +66,8 @@ g++ -O2 -std=c++17 main.cpp -o main.exe   # or just run build.bat
 Menu: `1` Flappy · `2` Grid Maze · `3` Plane · `Q` quit. `Q` inside a sandbox returns to the menu.
 Flappy: `M` AI/manual · `SPACE` flap · `G` gravity · `L` LoRA · `R` reset.
 Maze: `V` ray vision · `L` LoRA · `R` reset.
-Plane: `L` LoRA · `E` GA/RL · `R` reset.
-(in every sandbox `E` toggles GA/RL, `L` toggles online LoRA)
+Plane: `L` LoRA · `R` reset.
+(in every sandbox `L` toggles online LoRA)
 
 ## Write your own sandbox
 

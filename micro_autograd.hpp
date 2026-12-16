@@ -146,6 +146,39 @@ inline tensor_ptr slice_cols(const tensor_ptr& A, int col_start, int col_count) 
     return out;
 }
 
+// 逐元素 clamp（可微：区间内直通、区间外梯度为 0）—— 给「可微动作解码」用
+inline tensor_ptr clamp_tensor(const tensor_ptr& X, float lo, float hi) {
+    auto out = make_tensor(X->rows, X->cols);
+    tensor *pX = X.get(), *pO = out.get();
+    for (size_t i = 0; i < pX->data.size(); ++i) pO->data.at(i) = std::clamp(pX->data.at(i), lo, hi);
+    if (tensor::grad_enabled) {
+        out->prev = {X};
+        out->backward_fn = [pX, pO, lo, hi]() {
+            for (size_t i = 0; i < pX->data.size(); ++i)
+                if (pX->data.at(i) > lo && pX->data.at(i) < hi) pX->grad.at(i) += pO->grad.at(i);
+        };
+    }
+    return out;
+}
+
+// 逐列缩放（每列乘不同系数）—— 给 latent_scale 归一化用
+inline tensor_ptr scale_cols(const tensor_ptr& A, const std::vector<float>& s) {
+    auto out = make_tensor(A->rows, A->cols);
+    tensor *pA = A.get(), *pO = out.get();
+    for (int i = 0; i < pA->rows; ++i)
+        for (int j = 0; j < pA->cols; ++j)
+            pO->data.at(i * pA->cols + j) = pA->data.at(i * pA->cols + j) * s.at(j);
+    if (tensor::grad_enabled) {
+        out->prev = {A};
+        out->backward_fn = [pA, pO, s]() {
+            for (int i = 0; i < pA->rows; ++i)
+                for (int j = 0; j < pA->cols; ++j)
+                    pA->grad.at(i * pA->cols + j) += pO->grad.at(i * pA->cols + j) * s.at(j);
+        };
+    }
+    return out;
+}
+
 inline tensor_ptr matmul(const tensor_ptr& A, const tensor_ptr& B) {
     auto out = make_tensor(A->rows, B->cols);
     tensor *pA = A.get(), *pB = B.get(), *pO = out.get();

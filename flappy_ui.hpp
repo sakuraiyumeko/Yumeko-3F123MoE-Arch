@@ -34,12 +34,11 @@ inline void draw_flappy_world(braille_canvas& canvas, const flappy_sandbox& env,
     int bx_px = static_cast<int>(env.bird_x), by_px = map_y(env.bird_y);
 
     // 冠军梦境轨迹（其他基因的梦境不画）
-    const auto& champ = agent.population.at(0);
     int cx_prev = bx_px, cy_prev = by_px;
-    for (size_t s = 0; s < champ.dream_states.size(); ++s) {
+    for (size_t s = 0; s < agent.dream_states.size(); ++s) {
         int cx = bx_px + static_cast<int>((s + 1) * env.pipe_speed);
-        int cy = map_y(champ.dream_states.at(s).at(0));
-        uint8_t col = (champ.dream_f3_wakes.at(s) > 0.5f) ? 3 : 2;
+        int cy = map_y(agent.dream_states.at(s).at(0));
+        uint8_t col = (agent.dream_f3_wakes.at(s) > 0.5f) ? 3 : 2;
         canvas.draw_line(cx_prev, cy_prev, cx, cy, col);
         if (s % 4 == 3) canvas.draw_circle(cx, cy, 2, col, true);
         cx_prev = cx; cy_prev = cy;
@@ -68,10 +67,10 @@ inline std::string flappy_hud_line(int cy, const flappy_sandbox& env, const tayl
         snprintf(info, sizeof(info), T("重力法则 [G]: %s", "gravity [G]: %s"), g_name);
         return info;
     }
-    if (cy == 5) return T("\033[1;37m=== 梦境进化 (GA + RL 策略脑) ===\033[0m",
-                          "\033[1;37m=== dream evolution (GA + RL policy) ===\033[0m");
-    if (cy == 6) { snprintf(info, sizeof(info), T("梦境代数: 第 %d 代 (种群:%d)", "generation %d (pop %d)"), agent.generation, agent.pop_size); return info; }
-    if (cy == 7) { snprintf(info, sizeof(info), T("冠军适应度: %+6.1f", "champion fitness: %+6.1f"), agent.population.at(0).fitness); return info; }
+    if (cy == 5) return T("\033[1;37m=== 行为 f1-f2-f3 (actor) ===\033[0m",
+                          "\033[1;37m=== behavior f1-f2-f3 (actor) ===\033[0m");
+    if (cy == 6) { snprintf(info, sizeof(info), T("actor 更新: %d", "actor updates: %d"), agent.actor_updates); return info; }
+    if (cy == 7) { snprintf(info, sizeof(info), T("梦境 loss: %+.3f", "dream loss: %+.3f"), agent.last_dream_loss); return info; }
     if (cy == 9) return T("\033[1;37m=== JEPA (f1~f3) + 在线 LoRA ===\033[0m",
                           "\033[1;37m=== JEPA (f1~f3) + online LoRA ===\033[0m");
     if (cy == 10) return T("\033[36mf1 [线性惯性]\033[0m ", "\033[36mf1 [linear inertia]\033[0m ") + make_bar(1.0f);
@@ -92,7 +91,7 @@ inline std::string flappy_hud_line(int cy, const flappy_sandbox& env, const tayl
     }
     if (cy == 17) return T("\033[1;37m=== 交互按键 ===\033[0m", "\033[1;37m=== keys ===\033[0m");
     if (cy == 18) return T(" [M] 切换 AI / 手动 | [SPACE] 振翅", " [M] AI / manual | [SPACE] flap");
-    if (cy == 19) return T(" [G] 重力 | [L] LoRA | [E] GA/RL | [R] 重置", " [G] gravity | [L] LoRA | [E] GA/RL | [R] reset");
+    if (cy == 19) return T(" [G] 重力 | [L] LoRA | [R] 重置", " [G] gravity | [L] LoRA | [R] reset");
     if (cy == 20) return T(" [Q] 退出", " [Q] quit");
     return "";
 }
